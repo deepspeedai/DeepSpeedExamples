@@ -58,3 +58,11 @@ def test_credentials_stay_on_the_driver():
         "HF_HUB_OFFLINE": "1",
     }
     assert train_vl.worker_env(env) == {"HF_HOME": "/hf", "HF_HUB_OFFLINE": "1"}
+
+
+def test_ray_gets_an_nsight_config_only_when_asked():
+    environ = {"HF_HOME": "/x", "RDSP_NSIGHT": '{"t": "cuda,nvtx", "c": "cudaProfilerApi"}'}
+    env = train_vl.ray_runtime_env(environ)
+    assert env["_nsight"] == {"t": "cuda,nvtx", "c": "cudaProfilerApi"}
+    assert env["env_vars"] == train_vl.worker_env(environ)
+    assert "_nsight" not in train_vl.ray_runtime_env({"HF_HOME": "/x"})

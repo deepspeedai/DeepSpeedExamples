@@ -189,6 +189,18 @@ def _with_immediate_grad_update(conf: dict) -> dict:
     return conf
 
 
+def _without_throughput_timer(conf: dict) -> dict:
+    """DeepSpeed's throughput timer off. With no DeepSpeed data loader (a stage
+    engine never has one) it synchronizes the whole device before every forward
+    and at every step, from its third step on. A device-wide sync also waits for
+    this rank's async sends, which finish only when the neighbouring stage
+    receives, so every microbatch would wait for the other stages. The timer
+    only feeds DeepSpeed's own throughput printout; the driver times steps
+    itself. An explicit "timers" setting in the config is kept."""
+    conf.setdefault("timers", {"throughput": {"enabled": False}})
+    return conf
+
+
 def _free_bf16_grads_after_accumulating(optimizer) -> None:
     """Under immediate_grad_update, free each parameter's bf16 gradient once
     it is in the fp32 buffer. DeepSpeed only zeroes it, so a bf16 copy of
@@ -317,6 +329,7 @@ def _deepspeed_engine_factory(stage_module, ds_config: dict):
     import deepspeed
 
     conf = _with_immediate_grad_update(json.loads(json.dumps(ds_config)))  # deep copy
+    conf = _without_throughput_timer(conf)
     conf["gradient_accumulation_steps"] = 1  # the coordinator accumulates (module doc)
     group_numel = int(conf.pop(OPTIMIZER_GROUP_NUMEL_KEY, 0) or 0)
     remainder_optimizer = _remainder_optimizer(conf)

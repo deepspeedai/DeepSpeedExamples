@@ -368,8 +368,12 @@ def partition_parameters(
     first_block, last_block = block_positions[0], block_positions[-1]
 
     # a vision-only first stage (first cut at 0) holds only the vision
-    # encoder; the embeddings go to the first decoder stage
-    encoder = _vision_encoder_path(model) if stages > 1 and bounds[1] == 0 else None
+    # encoder; the embeddings go to the first decoder stage. With the encoder
+    # on no stage (colocated vision on the first stage's GPUs) that first stage
+    # keeps the embeddings and receives the features, as any first stage does.
+    encoder = (
+        _vision_encoder_path(model) if stages > 1 and bounds[1] == 0 and exclude is None else None
+    )
     assignment: dict[str, int] = {}
     by_id: dict[int, list[str]] = {}
     for i, (name, param) in enumerate(named):

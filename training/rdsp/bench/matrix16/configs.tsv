@@ -1,0 +1,59 @@
+# The 16-GPU matrix: every run as one command (bench/matrix16/lib.sh helpers). Screening rows first; finals are added after screening.
+# One screening slot a cell is kept for a follow-up variant of the cell's best.
+id	model	framework	stage	command
+r9b-pp8	9B	rdsp	screen	m16_rdsp_pp8  # degrees: gpus=16 dp=2
+r9b-pp8-rows4	9B	rdsp	screen	M16_ROWS=4 m16_rdsp_pp8  # degrees: gpus=16 dp=2
+r9b-v2	9B	rdsp	screen	m16_rdsp_vision 2  # degrees: gpus=16 dp=2
+r9b-v4	9B	rdsp	screen	m16_rdsp_vision 4  # degrees: gpus=16 dp=4
+r9b-v8	9B	rdsp	screen	m16_rdsp_vision 8  # degrees: gpus=16 dp=8
+r27b-pp8	27B	rdsp	screen	m16_rdsp_pp8  # degrees: gpus=16 dp=2
+r27b-pp8-rows4	27B	rdsp	screen	M16_ROWS=4 m16_rdsp_pp8  # degrees: gpus=16 dp=2
+r27b-v2	27B	rdsp	screen	RECOMPUTE=1 m16_rdsp_vision 2  # degrees: gpus=16 dp=2
+r27b-v4	27B	rdsp	screen	RECOMPUTE=1 m16_rdsp_vision 4  # degrees: gpus=16 dp=4
+r27b-v8	27B	rdsp	screen	RECOMPUTE=1 m16_rdsp_vision 8  # degrees: gpus=16 dp=8
+r35b-pp8	35B-A3B	rdsp	screen	m16_rdsp_pp8  # degrees: gpus=16 dp=2
+r35b-pp8-rows4	35B-A3B	rdsp	screen	M16_ROWS=4 m16_rdsp_pp8  # degrees: gpus=16 dp=2
+r35b-v2	35B-A3B	rdsp	screen	RECOMPUTE=1 m16_rdsp_vision 2  # degrees: gpus=16 dp=2
+r35b-v4	35B-A3B	rdsp	screen	RECOMPUTE=1 m16_rdsp_vision 4  # degrees: gpus=16 dp=4
+r35b-v8	35B-A3B	rdsp	screen	RECOMPUTE=1 m16_rdsp_vision 8  # degrees: gpus=16 dp=8
+b9b-tp4-mbs2	9B	bridge	screen	m16_bridge 4 1 train.micro_batch_size=2 ddp.overlap_grad_reduce=true ddp.overlap_param_gather=true  # degrees: gpus=16 dp=4
+b9b-tp4-mbs4	9B	bridge	screen	m16_bridge 4 1 train.micro_batch_size=4 ddp.overlap_grad_reduce=true ddp.overlap_param_gather=true  # degrees: gpus=16 dp=4
+b9b-tp2-mbs2	9B	bridge	screen	m16_bridge 2 1 train.micro_batch_size=2 ddp.overlap_grad_reduce=true ddp.overlap_param_gather=true  # degrees: gpus=16 dp=8
+b9b-tp1-mbs1	9B	bridge	screen	m16_bridge 1 1 train.micro_batch_size=1 ddp.overlap_grad_reduce=true ddp.overlap_param_gather=true  # degrees: gpus=16 dp=16
+b9b-tp1-mbs2	9B	bridge	screen	m16_bridge 1 1 train.micro_batch_size=2 ddp.overlap_grad_reduce=true ddp.overlap_param_gather=true  # degrees: gpus=16 dp=16
+b27b-tp4pp4-mbs1	27B	bridge	screen	m16_bridge 4 4 train.micro_batch_size=1 model.batch_p2p_comm=false model.batch_p2p_sync=false  # degrees: gpus=16 dp=1
+b27b-tp4pp4-mbs2	27B	bridge	screen	m16_bridge 4 4 train.micro_batch_size=2 model.batch_p2p_comm=false model.batch_p2p_sync=false  # degrees: gpus=16 dp=1
+b27b-tp4pp2-mbs1	27B	bridge	screen	m16_bridge 4 2 train.micro_batch_size=1 dist.use_tp_pp_dp_mapping=true ddp.overlap_grad_reduce=true ddp.overlap_param_gather=true  # degrees: gpus=16 dp=2
+b27b-pp8-rdspcut-mbs1	27B	bridge	screen	L=$(python3 bench/common/layout_from_log.py megatron-layout "$(dirname "$LOG")/../rdsp/r27b-pp8.log") && RECOMPUTE=1 m16_bridge 1 8 "\"model.pipeline_model_parallel_layout='$L'\"" dist.use_tp_pp_dp_mapping=true model.batch_p2p_sync=false ddp.overlap_grad_reduce=true ddp.overlap_param_gather=true train.micro_batch_size=1  # degrees: gpus=16 dp=2
+b27b-pp8-rdspcut-mbs2	27B	bridge	screen	L=$(python3 bench/common/layout_from_log.py megatron-layout "$(dirname "$LOG")/../rdsp/r27b-pp8-rows4.log") && RECOMPUTE=1 m16_bridge 1 8 "\"model.pipeline_model_parallel_layout='$L'\"" dist.use_tp_pp_dp_mapping=true model.batch_p2p_sync=false ddp.overlap_grad_reduce=true ddp.overlap_param_gather=true train.micro_batch_size=2  # degrees: gpus=16 dp=2
+b35b-pp2ep8	35B-A3B	bridge	screen	m16_bridge 1 2 model.expert_model_parallel_size=8 model.batch_p2p_comm=false model.batch_p2p_sync=false "\"model.pipeline_model_parallel_layout='Et*17|t*23L'\""  # degrees: gpus=16 dp=8
+b35b-pp2ep8-mbs2	35B-A3B	bridge	screen	m16_bridge 1 2 model.expert_model_parallel_size=8 model.batch_p2p_comm=false model.batch_p2p_sync=false "\"model.pipeline_model_parallel_layout='Et*17|t*23L'\"" train.micro_batch_size=2  # degrees: gpus=16 dp=8
+b35b-tp2ep16	35B-A3B	bridge	screen	m16_bridge 2 1 model.expert_model_parallel_size=16  # degrees: gpus=16 dp=8
+b35b-pp2ep8-hybridep	35B-A3B	bridge	screen	CONTAINER_ENV="CUDA_DEVICE_MAX_CONNECTIONS=32 NUM_OF_HYBRID_EP_RANKS_PER_NVLINK_DOMAIN=8 NVLINK_DOMAIN_SIZE=8 USE_MNNVL=0" m16_bridge 1 2 model.expert_model_parallel_size=8 model.batch_p2p_comm=false model.batch_p2p_sync=false "\"model.pipeline_model_parallel_layout='Et*17|t*23L'\"" model.moe_token_dispatcher_type=flex model.moe_flex_dispatcher_backend=hybridep model.moe_hybridep_num_sms=16 model.moe_permute_fusion_into_hybridep=true  # degrees: gpus=16 dp=8
+b35b-pp2ep8-cg	35B-A3B	bridge	screen	m16_bridge 1 2 model.expert_model_parallel_size=8 model.batch_p2p_comm=false model.batch_p2p_sync=false "\"model.pipeline_model_parallel_layout='Et*17|t*23L'\"" model.cuda_graph_impl=transformer_engine "\"model.cuda_graph_scope=[moe_router,moe_preprocess]\"" model.use_te_rng_tracker=true rng.te_rng_tracker=true  # degrees: gpus=16 dp=8
+t9b-fsdp16	9B	titan	screen	m16_titan qwen35_9b_cord_fsdp16_bf16  # degrees: gpus=16 dp=16
+t9b-fsdp16-rows2	9B	titan	screen	MB_ROWS=2 m16_titan qwen35_9b_cord_fsdp16_bf16  # degrees: gpus=16 dp=16
+t9b-fsdp16-rc-rows4	9B	titan	screen	MB_ROWS=4 m16_titan qwen35_9b_cord_fsdp16_rc_bf16  # degrees: gpus=16 dp=16
+t9b-hsdp2x8	9B	titan	screen	m16_titan qwen35_9b_cord_hsdp2x8_bf16  # degrees: gpus=16 dp=16
+t9b-fsdp16-noreshard-rows2	9B	titan	screen	MB_ROWS=2 m16_titan qwen35_9b_cord_fsdp16_noreshard_bf16  # degrees: gpus=16 dp=16
+t27b-hsdp2x8-rc	27B	titan	screen	m16_titan qwen35_27b_cord_hsdp2x8_rc_bf16  # degrees: gpus=16 dp=16
+t27b-fsdp16-ffnrc	27B	titan	screen	m16_titan qwen35_27b_cord_fsdp16_ffnrc_bf16  # degrees: gpus=16 dp=16
+t27b-fsdp16-rc	27B	titan	screen	m16_titan qwen35_27b_cord_fsdp16_rc_bf16  # degrees: gpus=16 dp=16
+t27b-fsdp16-rc-rows2	27B	titan	screen	MB_ROWS=2 m16_titan qwen35_27b_cord_fsdp16_rc_bf16  # degrees: gpus=16 dp=16
+t27b-fsdp16-rc-rows4	27B	titan	screen	MB_ROWS=4 m16_titan qwen35_27b_cord_fsdp16_rc_bf16  # degrees: gpus=16 dp=16
+t35b-fsdp16-ep8	35B-A3B	titan	screen	m16_titan qwen35_35b_a3b_cord_fsdp16_ep8_bf16  # degrees: gpus=16 dp=16
+t35b-ep8-rc-rows8	35B-A3B	titan	screen	MB_ROWS=8 m16_titan qwen35_35b_a3b_cord_fsdp16_ep8_rc_bf16  # degrees: gpus=16 dp=16
+t35b-ep8-rc-rows4	35B-A3B	titan	screen	MB_ROWS=4 m16_titan qwen35_35b_a3b_cord_fsdp16_ep8_rc_bf16  # degrees: gpus=16 dp=16
+t35b-ep16	35B-A3B	titan	screen	m16_titan qwen35_35b_a3b_cord_fsdp16_ep16_bf16  # degrees: gpus=16 dp=16
+t35b-ep16-rc-rows8	35B-A3B	titan	screen	MB_ROWS=8 m16_titan qwen35_35b_a3b_cord_fsdp16_ep16_rc_bf16  # degrees: gpus=16 dp=16
+m9b-v8-l42-mbs8	9B	mimo	screen	m16_mimo tp=1,pp=1,dp=8,rank_offset=8 tp=4,pp=2,dp=1,rank_offset=0 8 8 8  # degrees: gpus=16 dp=1
+m9b-v8-l24-mbs8	9B	mimo	screen	m16_mimo tp=1,pp=1,dp=8,rank_offset=8 tp=2,pp=4,dp=1,rank_offset=0 8 8 8  # degrees: gpus=16 dp=1
+m9b-v2-l2d4-mbs8	9B	mimo	screen	m16_mimo tp=1,pp=1,dp=2,rank_offset=8 tp=2,pp=1,dp=4,rank_offset=0 8 8 2  # degrees: gpus=10 dp=4
+m9b-v2-l2d4-mbs16	9B	mimo	screen	m16_mimo tp=1,pp=1,dp=2,rank_offset=8 tp=2,pp=1,dp=4,rank_offset=0 16 8 2  # degrees: gpus=10 dp=4
+m9b-v2-l1d8-mbs8	9B	mimo	screen	m16_mimo tp=1,pp=1,dp=2,rank_offset=8 tp=1,pp=1,dp=8,rank_offset=0 8 8 2  # degrees: gpus=10 dp=8
+m27b-v1-l42-mbs1	27B	mimo	screen	m16_mimo tp=1,pp=1,dp=1,rank_offset=8 tp=4,pp=2,dp=1,rank_offset=0 1 8 1  # degrees: gpus=9 dp=1
+m27b-v1-l42-mbs2	27B	mimo	screen	m16_mimo tp=1,pp=1,dp=1,rank_offset=8 tp=4,pp=2,dp=1,rank_offset=0 2 8 1  # degrees: gpus=9 dp=1
+m27b-v2-l42-mbs2	27B	mimo	screen	m16_mimo tp=1,pp=1,dp=2,rank_offset=8 tp=4,pp=2,dp=1,rank_offset=0 2 8 2  # degrees: gpus=10 dp=1
+m27b-v1-l42-mbs4-rc	27B	mimo	screen	MIMO_RECOMPUTE=1 m16_mimo tp=1,pp=1,dp=1,rank_offset=8 tp=4,pp=2,dp=1,rank_offset=0 4 8 1  # degrees: gpus=9 dp=1
+m27b-v2-l42-mbs4-rc	27B	mimo	screen	MIMO_RECOMPUTE=1 m16_mimo tp=1,pp=1,dp=2,rank_offset=8 tp=4,pp=2,dp=1,rank_offset=0 4 8 2  # degrees: gpus=10 dp=1
+m35b-unsupported	35B-A3B	mimo	final	m16_unsupported "MIMO cannot train Qwen3.5-35B-A3B: in NeMo 26.08 its MoE checkpoint conversion fails, and its launcher (also in Bridge v0.7.1) accepts no expert parallelism (ep=) and has no recompute"  # degrees: gpus=16 dp=1

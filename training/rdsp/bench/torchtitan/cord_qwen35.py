@@ -39,7 +39,7 @@ from torchtitan.components.checkpointer import CheckpointManager
 from torchtitan.components.loss import ChunkedLossWrapper, CrossEntropyLoss
 from torchtitan.components.optim import AdamW, LRSchedulersContainer, Optim, OptimizersContainer
 from torchtitan.components.tokenizer import MultiModalTokenizer
-from torchtitan.config import TrainingConfig
+from torchtitan.config import CommConfig, DebugConfig, TrainingConfig
 from torchtitan.config.parallelism import ParallelismConfig
 from torchtitan.distributed.activation_checkpoint import FullAC, RegionAC
 from torchtitan.models.common.config_utils import decoder_vocab_size
@@ -158,6 +158,14 @@ def _with_layout(
     )
     config.dataloader = exported_dataloader(os.environ["EXPORTED"], data_parallel=data_parallel)
     config.training.num_tokens_per_train_step = ROWS_PER_STEP * SEQ
+    # MB_ROWS (default 1): rows each GPU runs per microbatch, so fewer accumulation steps
+    config.training.num_tokens_per_microbatch_per_dp_rank = SEQ * int(
+        os.environ.get("MB_ROWS", "1")
+    )
+    # no NCCL flight recorder and no structured logging: debugging aids, off for timing (as
+    # Megatron-Bridge runs without its NaN checks)
+    config.comm = CommConfig(trace_buf_size=0)
+    config.debug = DebugConfig(enable_structured_logging=False)
     return config
 
 
@@ -470,3 +478,110 @@ def qwen35_27b_cord_pp8dp2_rc() -> Trainer.Config:
 def qwen35_35b_a3b_cord_fsdp16_bf16() -> Trainer.Config:
     """qwen35_35b_a3b_cord_fsdp16 with gradients reduced in bf16."""
     return _bf16_reduce(qwen35_35b_a3b_cord_fsdp16())
+
+
+def _qwen35_9b_16gpu(shard: int, tp: int, replicate: int = 1, **parallel) -> Trainer.Config:
+    """Qwen3.5-9B on two nodes (ROWS=128, HF_ASSETS at the 9B snapshot): TP `tp` inside a
+    node times FSDP over `shard` copies, those `replicate` times (tp * shard * replicate =
+    16), gradients reduced in bf16, no recompute. `parallel`: other ParallelismConfig
+    fields."""
+    return _bf16_reduce(
+        _with_layout(
+            qwen35_27b_cord_tp4pp2(),
+            ParallelismConfig(
+                data_parallel_replicate_degree=replicate,
+                data_parallel_shard_degree=shard,
+                tensor_parallel_degree=tp,
+                **parallel,
+            ),
+            data_parallel=shard * replicate,
+            flavor="9B",
+        )
+    )
+
+
+def qwen35_9b_cord_fsdp16_bf16() -> Trainer.Config:
+    """Qwen3.5-9B, FSDP over all 16 GPUs, no tensor parallelism."""
+    return _qwen35_9b_16gpu(shard=16, tp=1)
+
+
+def qwen35_9b_cord_fsdp16_rc_bf16() -> Trainer.Config:
+    """qwen35_9b_cord_fsdp16_bf16 with every block recomputed (FullAC)."""
+    config = qwen35_9b_cord_fsdp16_bf16()
+    config.activation_checkpoint = FullAC.Config()
+    return config
+
+
+def qwen35_9b_cord_tp2fsdp8_bf16() -> Trainer.Config:
+    """Qwen3.5-9B, TP2 inside a node times FSDP over 8 copies."""
+    return _qwen35_9b_16gpu(shard=8, tp=2)
+
+
+def qwen35_9b_cord_tp4fsdp4_bf16() -> Trainer.Config:
+    """Qwen3.5-9B, TP4 inside a node (Bridge's recipe layout) times FSDP over 4 copies."""
+    return _qwen35_9b_16gpu(shard=4, tp=4)
+
+
+def qwen35_9b_cord_hsdp2x8_bf16() -> Trainer.Config:
+    """Qwen3.5-9B, HSDP: FSDP over each node's 8 GPUs, the two nodes replicas of each other.
+    A microbatch's weight gathers and gradient reduce-scatters stay on NVLink; the nodes
+    all-reduce the gradients once a step."""
+    return _qwen35_9b_16gpu(shard=8, tp=1, replicate=2)
+
+
+def qwen35_9b_cord_fsdp16_noreshard_bf16() -> Trainer.Config:
+    """qwen35_9b_cord_fsdp16_bf16 keeping the weights gathered for the forward pass until
+    the backward pass (fsdp_reshard_after_forward="never"): one gather per microbatch
+    instead of two, the 9B's bf16 weights resident on every GPU."""
+    return _qwen35_9b_16gpu(shard=16, tp=1, fsdp_reshard_after_forward="never")
+
+
+def qwen35_27b_cord_hsdp2x8_rc_bf16() -> Trainer.Config:
+    """Qwen3.5-27B, HSDP: FSDP over each node's 8 GPUs (each GPU the shard and work of the
+    one-node FSDP8 run), the nodes replicas, every block recomputed, gradients reduced in
+    bf16 (ROWS=128)."""
+    config = _with_layout(
+        qwen35_27b_cord_tp4pp2(),
+        ParallelismConfig(
+            data_parallel_replicate_degree=2,
+            data_parallel_shard_degree=8,
+            tensor_parallel_degree=1,
+        ),
+        data_parallel=16,
+    )
+    config.activation_checkpoint = FullAC.Config()
+    return _bf16_reduce(config)
+
+
+def qwen35_35b_a3b_cord_fsdp16_ep8_rc_bf16() -> Trainer.Config:
+    """qwen35_35b_a3b_cord_fsdp16_ep8_rc with gradients reduced in bf16. With MB_ROWS=8 each
+    GPU runs its 8 rows of the step in one microbatch, so FSDP gathers the expert weights
+    across the nodes once a step instead of eight times."""
+    return _bf16_reduce(qwen35_35b_a3b_cord_fsdp16_ep8_rc())
+
+
+def qwen35_35b_a3b_cord_fsdp16_ep16_bf16() -> Trainer.Config:
+    """Qwen3.5-35B-A3B with expert parallelism 16: each GPU holds 16 of the 256 experts
+    whole, so expert weights are never gathered; the all-to-all crosses the nodes. FSDP over
+    16 for the rest, no router load-balancing loss, gradients reduced in bf16."""
+    return _bf16_reduce(
+        _without_router_balancing_loss(
+            _with_layout(
+                qwen35_27b_cord_tp4pp2(),
+                ParallelismConfig(
+                    data_parallel_shard_degree=16,
+                    tensor_parallel_degree=1,
+                    expert_parallel_degree=16,
+                ),
+                data_parallel=16,
+                flavor="35B-A3B",
+            )
+        )
+    )
+
+
+def qwen35_35b_a3b_cord_fsdp16_ep16_rc_bf16() -> Trainer.Config:
+    """qwen35_35b_a3b_cord_fsdp16_ep16_bf16 with every block recomputed (FullAC)."""
+    config = qwen35_35b_a3b_cord_fsdp16_ep16_bf16()
+    config.activation_checkpoint = FullAC.Config()
+    return config

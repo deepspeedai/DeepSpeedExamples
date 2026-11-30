@@ -27,8 +27,11 @@ from ray_deepspeed_pipeline.partition import compile_blocks, recompute_blocks, s
 from ray_deepspeed_pipeline.protocols import Command
 from ray_deepspeed_pipeline.stage_worker import StageWorkerActor
 from ray_deepspeed_pipeline.vision import VisionLayout, build_vision_tower, route_images
+from ray_deepspeed_pipeline.wire import to_wire
 
 _PLACEMENT_TIMEOUT_S = float(os.environ.get("RDSP_PLACEMENT_TIMEOUT_S", "600"))
+# how long a stage waits for the machine it was planned on before taking any machine
+_HARD_PLACEMENT_S = float(os.environ.get("RDSP_HARD_PLACEMENT_S", "120"))
 
 
 def _p2p_timeout_s() -> float:
@@ -143,12 +146,16 @@ class StageGroupClient:
             elif inputs is not None:
                 cell_inputs = [slice_inputs(x, cell) for x in inputs]
             payloads.append(
-                {
-                    "inputs": cell_inputs,
-                    "labels": [cell_slice(y, cell) for y in labels] if labels is not None else None,
-                    "vision": routes,
-                    "token_total": token_total,
-                }
+                to_wire(
+                    {
+                        "inputs": cell_inputs,
+                        "labels": (
+                            [cell_slice(y, cell) for y in labels] if labels is not None else None
+                        ),
+                        "vision": routes,
+                        "token_total": token_total,
+                    }
+                )
             )
         return payloads
 
@@ -332,6 +339,38 @@ def bundles_in_rank_order(bundles_to_node: dict, node_order: list, group_size: i
     return order
 
 
+def place_stage(num_gpus: int, strategy: str, target: str | None, *, hard: bool, timeout: float):
+    """A ready placement group of num_gpus GPUs. hard: the node the plan chose for the stage
+    (target) is where it goes: the group waits for that node's GPUs (the previous engine's may
+    not have been released yet, as after --cuts measured's calibration engine), instead of
+    landing on another node, which adds a crossing between machines to every microbatch. If the
+    node stays busy for _HARD_PLACEMENT_S, or without hard (a node id kept from an earlier
+    placement, whose node may be gone), the target is only preferred."""
+    import ray
+    from ray.exceptions import GetTimeoutError
+    from ray.util.placement_group import placement_group
+
+    bundles = [{"GPU": 1, "CPU": 1}] * num_gpus
+    if hard and target is not None:
+        pg = placement_group(
+            bundles,
+            strategy=strategy,
+            bundle_label_selector=[{"ray.io/node-id": target}] * num_gpus,
+        )
+        try:
+            ray.get(pg.ready(), timeout=min(_HARD_PLACEMENT_S, timeout))
+            return pg
+        except GetTimeoutError:
+            ray.util.remove_placement_group(pg)
+    pg = placement_group(bundles, strategy=strategy, _soft_target_node_id=target)
+    try:
+        ray.get(pg.ready(), timeout=timeout)
+    except Exception:
+        ray.util.remove_placement_group(pg)
+        raise
+    return pg
+
+
 def _nodes_in_fill_order() -> list[tuple[str, int]]:
     """Alive nodes with GPUs: the driver's first, the rest by address."""
     import ray
@@ -367,12 +406,12 @@ def create_stage_clients(
     tensor-parallel groups stay inside a node. prefer_nodes: per-stage node
     ids to reuse on a rebuild, so node-local shards stay reachable after an
     actor (not node) failure. Without them, on several nodes, stages fill the
-    driver's node first, then the next (fill_nodes_in_order). weights: HF
+    driver's node first, then the next (fill_nodes_in_order), each waiting for the
+    node planned for it (place_stage). weights: HF
     checkpoint dir each stage loads its meta-device parameters from. On any
     failure every started stage is shut down.
     """
     import ray
-    from ray.util.placement_group import placement_group
     from ray.util.scheduling_strategies import PlacementGroupSchedulingStrategy
 
     if not ray.is_initialized():
@@ -393,7 +432,8 @@ def create_stage_clients(
     actor_cls = ray.remote(StageWorkerActor)
     nodes = _nodes_in_fill_order() if use_gpu else []
     max_node_gpus = max((gpus for _, gpus in nodes), default=0)
-    if use_gpu and prefer_nodes is None and len(nodes) > 1:
+    planned = use_gpu and prefer_nodes is None and len(nodes) > 1
+    if planned:
         prefer_nodes = fill_nodes_in_order([s.num_gpus for s in plan.stages], nodes)
 
     clients = []
@@ -407,6 +447,7 @@ def create_stage_clients(
         layout = VisionLayout(
             first=Grid(dp=first.dp, sp=first.sp, tp=first.tp),
             world=sum(spec.num_gpus for spec in plan.stages),
+            first_stage_only=vision.first_stage_only,
         )
         tower_ref = ray.put((build_vision_tower(model, vision.module), vision))
     try:
@@ -431,15 +472,11 @@ def create_stage_clients(
                 spans = spec.num_gpus > max_node_gpus
                 strategy = "PACK" if spans else "STRICT_PACK"
                 target = prefer_nodes[spec.index] if prefer_nodes and not spans else None
-                pg = placement_group(
-                    [{"GPU": 1, "CPU": 1}] * spec.num_gpus,
-                    strategy=strategy,
-                    _soft_target_node_id=target,
-                )
                 try:
-                    ray.get(pg.ready(), timeout=_PLACEMENT_TIMEOUT_S)
+                    pg = place_stage(
+                        spec.num_gpus, strategy, target, hard=planned, timeout=_PLACEMENT_TIMEOUT_S
+                    )
                 except Exception as e:
-                    ray.util.remove_placement_group(pg)
                     raise ValidationError(
                         f"stage {spec.index}: cannot place {spec.num_gpus} GPUs "
                         f"({strategy}) in this Ray cluster: {e}"

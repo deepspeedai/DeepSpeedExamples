@@ -36,6 +36,7 @@ from ray_deepspeed_pipeline.hf_stage import load_meta_parameters
 from ray_deepspeed_pipeline.losses import token_weight
 from ray_deepspeed_pipeline.varlen_attention import register_if_used
 from ray_deepspeed_pipeline.vision import vision_schedule
+from ray_deepspeed_pipeline.wire import from_wire
 
 _VISION_FILE = "colocated_vision.pt"
 
@@ -47,6 +48,29 @@ def _free_port() -> int:
     with socket.socket() as sock:
         sock.bind(("", 0))
         return sock.getsockname()[1]
+
+
+class _TraceWindow:
+    """RDSP_NSIGHT_STEPS="first:last": capture only those of this worker's steps (0-based,
+    inclusive) in Nsight Systems started with `-c cudaProfilerApi`: torch.cuda.profiler starts
+    before `first` and stops after `last`. Off unless the variable is set."""
+
+    def __init__(self, spec: str | None = None):
+        spec = os.environ.get("RDSP_NSIGHT_STEPS") if spec is None else spec
+        self.window = tuple(int(x) for x in spec.split(":")) if spec else None
+        self.step = -1
+
+    def before(self) -> bool:
+        """Whether this step starts the capture."""
+        self.step += 1
+        if self.window and self.step == self.window[0]:
+            torch.cuda.profiler.start()
+            return True
+        return False
+
+    def after(self) -> None:
+        if self.window and self.step == self.window[1]:
+            torch.cuda.profiler.stop()
 
 
 class _PhaseTimer:
@@ -189,6 +213,7 @@ class StageWorkerActor:
         tower, spec = vision  # the tower and its plan.VisionSpec
         register_if_used(tower)
         self._vision_per_microbatch = spec.encode_per_microbatch
+        self._vision_chunk = spec.encode_chunk
         load_meta_parameters(tower, weights)
         if spec.recompute:
             recompute_blocks(tower)
@@ -345,6 +370,18 @@ class StageWorkerActor:
         """_run_step, under the torch profiler on the training step named by
         RDSP_TORCH_PROFILE (0-based), whose kernel table goes to
         /tmp/rdsp_torch_profile_stage<s>_rank<r>.txt."""
+        if not hasattr(self, "_trace"):
+            self._trace = _TraceWindow()
+        if self._trace.before():  # which process is which stage, for reading the traces
+            where = {"stage": self.stage, "rank": self.rank, "pid": os.getpid()}
+            print(json.dumps({"nsight_capture": where}), flush=True)
+        try:
+            return self._run_step_profiled(*args, **kwargs)
+        finally:
+            self._trace.after()
+
+    def _run_step_profiled(self, *args, **kwargs):
+        """One step, under the torch profiler when RDSP_TORCH_PROFILE names it."""
         at = os.environ.get("RDSP_TORCH_PROFILE")
         self._steps_run = getattr(self, "_steps_run", 0) + 1
         if at is None or self._steps_run - 1 != int(at):
@@ -383,6 +420,10 @@ class StageWorkerActor:
         self._enter_generation(generation)
         prev, next_ = self._peers()
         adapter, p2p, timer = self.adapter, self.p2p, self._timer
+        # tensors again, sharing Ray's memory unless nothing copies them to a GPU
+        inputs, labels, vision = from_wire(
+            (inputs, labels, vision), copy=adapter.device.type == "cpu"
+        )
         # DeepSpeed averages gradients over DP and sums over SP, so the gradient
         # entering this stage must be dp_s x dL/d(output): scale by dp_s/dp_{s+1}
         scale = gradient_scale(self._grids[self.stage + 1].dp, self.grid.dp) if next_ else 1.0
@@ -399,7 +440,7 @@ class StageWorkerActor:
                 self._local_features, self._image_rows, self._mine = {}, [], {}
                 if train and self._vision_per_microbatch:
                     schedule, tail = vision_schedule(
-                        ops, set(vision["own_mb"].values()), len(self._grids)
+                        ops, set(vision["own_mb"].values()), len(self._grids), self._vision_chunk
                     )
                 else:  # everything at once, backpropagated at the end
                     with timer.phase("vision_forward"):
@@ -412,8 +453,8 @@ class StageWorkerActor:
                     with timer.phase("vision_backward"):
                         self._vision_backward(vision, backpropagate)
                     with timer.phase("vision_forward"):
-                        for m in encode:
-                            self._encode_images(vision, train, m)
+                        if encode:  # the chunk's images in one encoder call
+                            self._encode_images(vision, train, set(encode))
                 self.executed.append(command_id)
                 if kind == "ready":
                     ready = adapter.ready()
@@ -482,13 +523,13 @@ class StageWorkerActor:
     def _global_rank(self) -> int:
         return self._offsets[self.stage] + self.rank
 
-    def _encode_images(self, vision: dict, train: bool, mb: int | None = None) -> None:
-        """Encode this rank's images (of microbatch mb, or all) in one batch
+    def _encode_images(self, vision: dict, train: bool, mbs=None) -> None:
+        """Encode this rank's images (of the microbatches in mbs, or all) in one batch
         and send each image's features to the first-stage ranks of its row
         (over gloo: a send may wait for its receiver as long as needed
         without holding the GPU)."""
         me, p2p = self._global_rank(), self.p2p
-        own = [e for e in vision["own"] if mb is None or vision["own_mb"][e[0]] == mb]
+        own = [e for e in vision["own"] if mbs is None or vision["own_mb"][e[0]] in mbs]
         features = self.vision.forward([(i, px, grid) for i, px, grid, _, _ in own], train)
         for image, _, _, dests, _ in own:
             for dest in dests:

@@ -50,17 +50,24 @@ def test_remainder_asks_the_adapter_and_leaves_deepspeed_s_keys_alone():
     assert "rdsp_master_weights" not in train_vl.ds_config(parse())
 
 
-@pytest.mark.parametrize("master", ["bf16", "remainder"])
 @pytest.mark.parametrize(
-    "flags,needs",
+    "master,flags,needs",
     [
-        ([], "--grad-dtype bf16"),
-        (["--grad-dtype", "bf16", "--colocated-vision"], "replicated"),
+        ("bf16", [], "--grad-dtype bf16"),
+        ("remainder", [], "--grad-dtype bf16"),
+        ("bf16", ["--grad-dtype", "bf16", "--colocated-vision"], "replicated"),
     ],
 )
 def test_low_precision_masters_refused_where_deepspeed_would_keep_fp32(master, flags, needs):
     problem = train_vl.optimizer_problem(parse("--master-dtype", master, *flags))
     assert needs in problem and f"--master-dtype {master}" in problem
+
+
+def test_remainder_master_works_with_colocated_vision():
+    """The replicated encoder keeps fp32 master weights; the remainder master is as exact as
+    fp32 (bf16 weight + 16-bit remainder), so the model trains as one fp32-master model."""
+    args = parse("--master-dtype", "remainder", "--grad-dtype", "bf16", "--colocated-vision")
+    assert train_vl.optimizer_problem(args) is None
 
 
 @pytest.mark.parametrize("master", ["bf16", "remainder"])

@@ -156,11 +156,22 @@ class ColocatedVision:
     exist, instead of all at the start and end of the step: a rank keeps
     graphs for about 2 x stages microbatches' images instead of the step's,
     but the encoder work lands inside the pipeline schedule (vision.py,
-    vision_schedule), which slows the step when the encoder is heavy."""
+    vision_schedule), which slows the step when the encoder is heavy.
+    first_stage_only: keep the encoder on the first stage's GPUs, as a stage
+    that holds it would, each first-stage cell encoding its own rows' images
+    and the other stages none; what changes is that its images are encoded
+    in batches (the step's, or encode_chunk microbatches' at a time) instead
+    of inside each microbatch's forward, which launches the encoder's GPU
+    work once per batch. A first cut at 0 then leaves the first stage the
+    embeddings and no decoder blocks.
+    encode_chunk: with encode_per_microbatch, the microbatches whose images
+    go through the encoder in one call (and one backward)."""
 
     recompute: bool = False
     compile: bool = False
     encode_per_microbatch: bool = False
+    first_stage_only: bool = False
+    encode_chunk: int = 1
 
 
 @dataclass(frozen=True)
@@ -242,6 +253,15 @@ class PipelineConfig:
             raise ValidationError(
                 f"colocated_vision must be a ColocatedVision, got {type(self.colocated_vision)}"
             )
+        if self.colocated_vision is not None:
+            chunk = self.colocated_vision.encode_chunk
+            if not isinstance(chunk, int) or chunk < 1:
+                raise ValidationError(f"ColocatedVision.encode_chunk must be >= 1, got {chunk}")
+            if chunk > 1 and not self.colocated_vision.encode_per_microbatch:
+                raise ValidationError(
+                    "ColocatedVision.encode_chunk batches microbatches the encoder takes "
+                    "one at a time: it needs encode_per_microbatch=True"
+                )
         for connection in self.connection_overrides:
             if not isinstance(connection, ConnectionOverride):
                 raise ValidationError(

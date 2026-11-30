@@ -18,6 +18,7 @@ calls the pass-through blocks after its range, so it records each one's
 arguments; blocks sharing the same tensors are sent as one group.
 """
 
+import contextlib
 import copy
 import json
 import os
@@ -145,6 +146,26 @@ def _unpack(extras: dict) -> dict:
         for block in blocks.split("+"):
             per_block.setdefault(int(block), {})[name] = t
     return per_block
+
+
+@contextlib.contextmanager
+def _no_packed_rows():
+    """Hugging Face's mask setup without its search for several sequences packed in one row,
+    which reads a value back from the GPU in every forward."""
+    try:
+        from transformers import masking_utils
+    except ImportError:
+        yield
+        return
+    real = getattr(masking_utils, "find_packed_sequence_indices", None)
+    if real is None:  # a version that does not search
+        yield
+        return
+    masking_utils.find_packed_sequence_indices = lambda position_ids: None
+    try:
+        yield
+    finally:
+        masking_utils.find_packed_sequence_indices = real
 
 
 class HFModelStage(nn.Module):
@@ -290,7 +311,10 @@ class HFModelStage(nn.Module):
                 kw["position_ids"] = position_ids
             try:
                 if not self.is_first:
-                    out = self.model(inputs_embeds=self._setup_input(x), **kw)
+                    # positions here are the row's own (a shard's, under sequence
+                    # parallelism): nothing packed; the masks blocks get come from upstream
+                    with _no_packed_rows():
+                        out = self.model(inputs_embeds=self._setup_input(x), **kw)
                 elif isinstance(x, dict):
                     out = self.model(**x, **kw)
                 else:

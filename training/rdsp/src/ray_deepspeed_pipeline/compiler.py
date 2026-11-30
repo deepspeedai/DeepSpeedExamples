@@ -217,7 +217,13 @@ def _colocated_vision(model, pipeline_config: PipelineConfig, ds_config: dict | 
             f"embeddings"
         )
     partition = pipeline_config.partition
-    if isinstance(partition, ExplicitCuts) and partition.cuts and partition.cuts[0] == 0:
+    first_only = pipeline_config.colocated_vision.first_stage_only
+    if (
+        isinstance(partition, ExplicitCuts)
+        and partition.cuts
+        and partition.cuts[0] == 0
+        and not first_only
+    ):
         raise ValidationError(
             "a first cut at 0 makes a vision-only first stage, which colocated vision "
             "leaves empty; cut after at least one block"
@@ -239,6 +245,8 @@ def _colocated_vision(model, pipeline_config: PipelineConfig, ds_config: dict | 
         recompute=pipeline_config.colocated_vision.recompute,
         compile=pipeline_config.colocated_vision.compile,
         encode_per_microbatch=(pipeline_config.colocated_vision.encode_per_microbatch),
+        first_stage_only=first_only,
+        encode_chunk=pipeline_config.colocated_vision.encode_chunk,
     )
 
 

@@ -70,18 +70,47 @@ Each script in `recipes/` is one layout with a published result, plus a text-onl
 | Hardware | AWS p5.48xlarge: 8× H100 80GB, NVLink, 32 EFA cards; two nodes in one cluster placement group |
 | Data | CORD-v2, every row padded to 2,048 tokens; rdsp and TorchTitan replay the rows Megatron-Bridge's loader exports, in the same order |
 | Optimizer | AdamW, learning rate 1e-5 constant, betas 0.9 / 0.95, eps 1e-8; no weight decay, clipping or warm-up |
-| Loss | Mean over the step's supervised tokens; in the MIMO comparison, the mean per microbatch, as MIMO trains |
-| Precision | rdsp and Bridge: BF16 gradients, FP32 master weights stored as BF16 plus a 16-bit remainder (`bench/common/meg_extra_bf16.txt` for Bridge). TorchTitan: FP32 weights and gradients, reduced in BF16. 9B MIMO comparison: FP32 gradients and master weights on both, as MIMO fixes them |
-| Step time | Median over steps 6–50 of one 50-step run (`bench/common/medians.py`) |
+| Loss | Mean over the step's supervised tokens. MegatronMIMO trains on the mean per microbatch; in its earlier runs rdsp did too |
+| Precision | rdsp and Bridge: BF16 gradients, FP32 master weights stored as BF16 plus a 16-bit remainder (`bench/common/meg_extra_bf16.txt` for Bridge). TorchTitan: FP32 weights and gradients, reduced in BF16. MegatronMIMO: as rdsp in the two-node runs (patched launcher). Its earlier 9B runs: FP32 gradients and master weights on both |
+| Step time | The two-node runs: median of steps 6–15 of a 15-step run (`bench/matrix16/table.py`); a row with several runs is their average. The earlier runs: median over steps 6–50 of one 50-step run (`bench/common/medians.py`) |
 | 35B only | Router load-balancing loss and multi-token prediction off on every system; no tokens dropped |
 
 ### Setting up the nodes
 
 Use the AWS Deep Learning Base OSS NVIDIA Driver GPU AMI (Ubuntu 22.04) with a 500 GB disk. Put this folder at `~/rdsp` on every node (`ln -s "$PWD" ~/rdsp`) and run everything from there, in bash. Node 1 also needs `~/env2.sh` (`export PRIV1=<node 1 private IP> PRIV2=<node 2 private IP>`) and `~/key2.pem`, an SSH key for `ubuntu` on node 2. Then `bash bench/qwen35_27b/prep.sh` on node 1 sets up both nodes: the environments, the 35B and 27B weights, Megatron-Bridge's checkpoints and exported rows, an NCCL check and the two-node Ray cluster. A rerun skips finished steps. `bench/README.md` lists every script.
 
+The two-node runs below use `bash bench/matrix16/prep.sh 9B 27B` instead, which also prepares the 9B and MegatronMIMO's checkpoints and needs a 1 TB disk. `bench/matrix16/` holds the run list (`configs.tsv`, and `extra.tsv` for the runs outside the search), the settings (`SETTINGS.md`) and the search each framework got (`AUDIT.md`). `M16_LOGS=<folder>` gives a repeat its own logs.
+
 ### Qwen3.5-35B-A3B, 16 GPUs on two nodes
 
-128 rows a step. On node 1:
+128 rows a step. The blog's Table 1.
+
+```bash
+MOE_EXPERTS=liger RDSP_P2P_TIMEOUT_S=900 bash bench/matrix16/run.sh screen '^r35b-v4$' 15
+M16_LOGS=$PWD/bench/matrix16/logs-hf bash bench/matrix16/run.sh screen '^r35b-v4$' 15   # Hugging Face experts
+bash bench/matrix16/run.sh screen '^(b35b-pp2ep8-hybridep|t35b-fsdp16-ep8)$' 15
+python3 bench/matrix16/table.py bench/matrix16/logs/screen --stage screen
+```
+
+| System | Layout | Recompute | Rows per GPU per microbatch | Runs | Step time | Tokens/s per GPU used |
+|---|---|---|---|---|---|---|
+| rdsp | vision encoder on a 4-GPU stage, then 6 stages of 2 GPUs; Liger's fused expert kernel | every language layer | 2 | 3 | 5.41 s | 3,029 |
+| rdsp, Hugging Face experts | the same | every language layer | 2 | 3 | 6.51 s | 2,517 |
+| Megatron-Bridge | TP1 × PP2 × EP8 from NVIDIA's H100 recipe, layers 17 \| 23, no interleaving, hybrid expert-parallel communication | none | 1 | 1 | 7.93 s | 2,066 |
+| TorchTitan | FSDP over 16 GPUs + EP8 inside each node | none | 1 | 1 | 8.93 s | 1,834 |
+
+rdsp is 1.47× Megatron-Bridge and 1.65× TorchTitan. MegatronMIMO cannot train this model: in NeMo 26.08 its MoE checkpoint conversion fails, and its launcher accepts no expert parallelism.
+
+**Read with care:**
+- **Single runs.** Megatron-Bridge and TorchTitan ran once each. rdsp's three runs took 5.44, 5.51 and 5.28 s.
+- **Expert kernels.** rdsp's 1.47× uses Liger's fused experts. With Hugging Face's it is 1.22× Megatron-Bridge.
+- **Bridge's communication.** Without the hybrid expert-parallel settings it took 8.96 s.
+- **TorchTitan with several rows per GPU.** It was faster (3.95 s at eight rows), but its first-step loss on the same weights and rows was 23% lower than at one row, and lower than every other system's. The cause is not known and may be in our setup, so the table has the one-row run.
+- **Code.** rdsp's runs predate the step data travelling as arrays (`wire.py`).
+
+### Qwen3.5-35B-A3B, earlier runs and the blog's Figure 2
+
+Single 50-step runs with Hugging Face's experts. Figure 2 uses the two rdsp runs' calibration steps. 128 rows a step. On node 1:
 
 ```bash
 RECOMPUTE=1 K=4 bash bench/qwen35_35b/rdsp_vision_stage.sh   # -> logs/vision_stage/rdsp-k4-rc.log
@@ -144,6 +173,89 @@ If a rerun measures another cut (the second `stages (blocks):` line of the rdsp 
 
 rdsp and Bridge ran on the same machine. On another machine of the same type, rdsp with every layer recomputed (no `RC_PER`) took 11.09 s at 1 row and 10.03 s at 2 rows. Bridge at 1 row took 14.34–15.13 s across four machines. Bridge TP2 × PP2 × DP2 took 17.47 s, TorchTitan TP4 × FSDP2 38.16 s.
 
+### Qwen3.5-27B, 16 GPUs on two nodes
+
+128 rows a step. The blog's Table 2. Every run but the FP32 one used the same two nodes. On node 1, with the Ray cluster up:
+
+```bash
+bash bench/matrix16/run.sh screen '^(r27b-v2|r27b-pp8-rows4|b27b-pp8-rdspcut-mbs2|t27b-hsdp2x8-rc)$' 15
+M16_CONFIGS=$PWD/bench/matrix16/extra.tsv bash bench/matrix16/run.sh screen '^(r27b-pp8-rc|r27b-v2-fp32)$' 15   # rdsp on PP8 × DP2; FP32
+python3 bench/matrix16/table.py bench/matrix16/logs/screen --stage screen
+```
+
+| System | Layout | Recompute | Rows per GPU per microbatch | Runs | Step time | Tokens/s per GPU used |
+|---|---|---|---|---|---|---|
+| rdsp | vision encoder on a 2-GPU stage, then 7 stages of 2 GPUs | every language layer | 1 | 3 | 11.52 s | 1,423 |
+| rdsp, FP32 gradients and master | the same | every language layer | 1 | 1 | 11.42 s | 1,435 |
+| TorchTitan | FSDP over the 8 GPUs of each node, DP2 across the nodes | every layer | 1 | 1 | 13.36 s | 1,227 |
+| Megatron-Bridge | PP8 × DP2, at rdsp's measured cut | every layer | 2 | 1 | 13.39 s | 1,223 |
+| rdsp | PP8 × DP2, measured cut | every layer | 1 | 3 | 11.95 s | 1,371 |
+
+rdsp is 1.16× Megatron-Bridge and 1.16× TorchTitan.
+
+**Read with care:**
+- **Single runs.** TorchTitan and Megatron-Bridge ran once each. rdsp's three runs of its best layout took 11.63, 11.62 and 11.31 s.
+- **Memory without the 16-bit remainder.** The FP32 run's fullest stage peaked at 63.0 GiB of 79 during calibration, against 52.4 GiB with the remainder. It ran on another pair of the same machines, with the step data travelling as arrays (`wire.py`), which the other rdsp rows predate, so its step time is not a comparison.
+- **Bridge's cut.** It comes from rdsp's measured cut, because Bridge's even split ran out of memory on 8 GPUs. A profile of one node showed Bridge's first stage busy 85% of the time and its other stages waiting 45–56% of theirs. A lighter first stage for Bridge is untested.
+- **Rows per microbatch.** Bridge's PP8 × DP2 took 16.09 s at one row per GPU, rdsp's setting on that layout.
+- **TorchTitan with several rows per GPU.** It was faster (7.33 s at four), but its first-step loss on the same weights and rows was 10% lower than at one row, and lower than every other system's. The cause is not known and may be in our setup, so the table has the one-row run.
+
+### Qwen3.5-9B, 16 GPUs on two nodes
+
+128 rows a step, no recompute. The blog's Table 3.
+
+```bash
+bash bench/matrix16/run.sh screen '^(r9b-v4|b9b-tp1-mbs1|t9b-hsdp2x8)$' 15
+for r in 2 3; do   # the repeats
+  M16_LOGS=$PWD/bench/matrix16/logs-rep$r bash bench/matrix16/run.sh screen '^(r9b-v4|b9b-tp1-mbs1)$' 15
+done
+python3 bench/matrix16/table.py bench/matrix16/logs/screen --stage screen
+```
+
+| System | Layout | Rows per GPU per microbatch | Runs | Step time | Tokens/s per GPU used |
+|---|---|---|---|---|---|
+| rdsp | vision encoder on a 4-GPU stage, then 6 stages of 2 GPUs | 2 | 3 | 3.14 s | 5,214 |
+| Megatron-Bridge | DP16 | 1 | 3 | 3.28 s | 4,988 |
+| TorchTitan | FSDP over the 8 GPUs of each node, DP2 across the nodes | 1 | 1 | 4.93 s | 3,325 |
+
+rdsp is 1.05× Megatron-Bridge and 1.57× TorchTitan.
+
+**Read with care:**
+- **Runs.** rdsp and Megatron-Bridge ran three times each, TorchTitan once.
+- **Bridge at two rows per GPU.** It failed with the overlap settings on, and was not tried without them.
+- **TorchTitan with several rows per GPU.** It was faster (2.79 s at two rows), but its first-step loss on the same weights and rows was 0.7% lower than at one row, and lower than every other system's. The cause is not known and may be in our setup, so the table has the one-row run.
+- **Code.** In rdsp's runs the step data travels as arrays (`wire.py`).
+
+### MegatronMIMO, two nodes
+
+128 rows a step, no recompute, rdsp on MIMO's own layouts. The blog's Table 4. The launcher is patched as for the earlier 27B runs below: BF16 gradients and the 16-bit-remainder master, as rdsp.
+
+```bash
+bash bench/matrix16/run.sh screen '^(m9b-v2-l1d8-mbs8|m27b-v1-l42-mbs1|m27b-v1-l42-mbs2)$' 15
+X=$PWD/bench/matrix16/extra.tsv
+M16_CONFIGS=$X bash bench/matrix16/run.sh screen '^(r9b-mimo-v2-l1d8|m9b-v8-l1d8-mbs8|r9b-mimo-v8-l1d8|r27b-mimo-rows1)$' 15
+```
+
+The 9B rows are three runs each (repeat with `M16_LOGS`).
+
+| Model | Layout | GPUs | System | Runs | Step time | Tokens/s per GPU used |
+|---|---|---|---|---|---|---|
+| 9B | 2 vision GPUs + DP8 | 10 | rdsp | 3 | 5.32 s | 4,927 |
+| 9B | 2 vision GPUs + DP8 | 10 | MegatronMIMO | 3 | 5.53 s | 4,743 |
+| 9B | 8 vision GPUs + DP8 | 16 | rdsp | 3 | 3.92 s | 4,176 |
+| 9B | 8 vision GPUs + DP8 | 16 | MegatronMIMO | 3 | 6.31 s | 2,597 |
+| 27B | 1 vision GPU + TP4 × PP2, 1 row a microbatch | 9 | rdsp | 1 | 30.84 s | 944 |
+| 27B | 1 vision GPU + TP4 × PP2, 1 row a microbatch | 9 | MegatronMIMO | 1 | 29.25 s | 996 |
+| 27B | 1 vision GPU + TP4 × PP2, 2 rows a microbatch | 9 | MegatronMIMO | 1 | 17.24 s | 1,690 |
+
+rdsp's throughput is 1.04× MIMO's on 10 GPUs, 1.61× on 16 and 0.95× on the 27B.
+
+**Read with care:**
+- **MIMO's best layouts.** The 10- and 9-GPU rows are the fastest layouts it ran. Its 16-GPU layout is slower than its 10-GPU one, so 1.61× is not against its best. Those two were measured on different pairs of the same machines.
+- **27B at two rows.** rdsp runs out of memory on this layout at two rows per microbatch, so the 0.95× compares one row, one run each.
+- **Layouts that failed.** Language models on TP4 × PP2 or TP2 × PP4 with eight vision GPUs (9B) stopped with a gradient of the wrong shape (948 rows against 950). With two vision GPUs the 27B stopped on the same error (946 against 972) or on MIMO's rule that the vision encoder's data parallelism may not exceed the language model's. The 16-GPU layout ran out of memory at 16 rows per microbatch.
+- **Code.** rdsp's 10- and 9-GPU runs predate the step data travelling as arrays (`wire.py`); the 16-GPU runs have it.
+
 ### Vision encoder alone
 
 The Qwen3.5-27B encoder on one H100, 64 CORD-v2 images, every layer recomputed. From `bench/encoder`; run the Bridge line in the NeMo container with this folder mounted at `/rdsp`, as `bench/common/runs.sh` does:
@@ -163,7 +275,7 @@ python enc_bench.py --impl hf --hf-attn sdpa --modes fwdbwd --recompute --grids 
 
 Without `enc_bench.py --modes fwdbwd --recompute` it also times the forward pass: 1,238 GPU kernels per image for Bridge, 782 for Hugging Face.
 
-### MegatronMIMO
+### MegatronMIMO, earlier runs
 
 Both systems give the vision encoder one GPU and the language model the same layout, with no recompute. Qwen3.5-9B on one node, 64 rows a step:
 

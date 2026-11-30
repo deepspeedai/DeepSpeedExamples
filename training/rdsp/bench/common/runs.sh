@@ -60,8 +60,10 @@ fi
 # Compiled Triton and TorchInductor kernels persist in $WORK/.cache across containers: a run's
 # first step compiles for many minutes (35B on two nodes: 30+), the next run reuses them. Steps
 # after the first, which the results use, are unchanged.
-container() {  # container <command...>
-  sudo docker run --gpus all --rm --ipc=host --shm-size=64g --ulimit memlock=-1 $MULTI \
+container() {  # container <command...>; CONTAINER_ENV: "KEY=VALUE ..." set inside it
+  local extra_env="" kv
+  for kv in ${CONTAINER_ENV:-}; do extra_env="$extra_env -e $kv"; done
+  sudo docker run --gpus all --rm --ipc=host --shm-size=64g --ulimit memlock=-1 $MULTI $extra_env \
     -v "$HOME/hf:/root/.cache/huggingface" -v "$WORK:/workspace" -v "$RDSP:/rdsp" \
     -e HF_HOME=/root/.cache/huggingface -e PYTHONUNBUFFERED=1 -w /opt/Megatron-Bridge \
     -e TRITON_CACHE_DIR=/workspace/.cache/triton -e TORCHINDUCTOR_CACHE_DIR=/workspace/.cache/inductor \

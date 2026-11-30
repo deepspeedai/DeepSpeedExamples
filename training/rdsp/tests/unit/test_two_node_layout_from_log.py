@@ -47,3 +47,30 @@ def test_vision_width_balances_vision_and_language_gpu_time():
     assert lfl.vision_width(m["cuts"], m["seconds"], 40, 2, 16) == 4
     # little vision: the narrowest stage
     assert lfl.vision_width(m["cuts"], (2.6,) + m["seconds"][1:], 40, 2, 16) == 2
+
+
+def test_megatron_layout_is_rdsp_cut_exactly():
+    # Bridge's pipeline_model_parallel_layout: E (embedding, and the vision encoder) on the
+    # first stage, L (loss) on the last, t*n the decoder layers of each stage
+    blocks = [b - a for a, b in lfl.last_stage_blocks(LOG)]
+    assert lfl.megatron_layout(blocks) == "Et|t*7|t*7|t*7|t*7|t*7|t*3|tL"
+
+
+def test_megatron_layout_cli(capsys):
+    import subprocess
+
+    path = os.path.join(os.environ.get("TMPDIR", "/tmp"), "rdsp-layout-test.log")
+    with open(path, "w") as f:
+        f.write(LOG)
+    out = subprocess.run(
+        [
+            sys.executable,
+            os.path.join(HERE, "..", "..", "bench", "common", "layout_from_log.py"),
+            "megatron-layout",
+            path,
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert out.stdout.strip() == "Et|t*7|t*7|t*7|t*7|t*7|t*3|tL"

@@ -69,6 +69,8 @@ class VisionSpec:
     recompute: bool = False
     compile: bool = False
     encode_per_microbatch: bool = False
+    first_stage_only: bool = False
+    encode_chunk: int = 1
 
 
 # fields that change how a step runs, not a stage's parameters or saved state
@@ -80,6 +82,8 @@ _RUNTIME_ONLY = frozenset(
         "compile",
         "compile_vision",
         "encode_per_microbatch",
+        "first_stage_only",
+        "encode_chunk",
     }
 )
 

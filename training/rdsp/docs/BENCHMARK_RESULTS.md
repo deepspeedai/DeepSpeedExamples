@@ -1,6 +1,6 @@
 # Benchmark results
 
-rdsp against MegatronMIMO and Megatron-Bridge, training Qwen3.5-2B and 4B on CORD-v2. The first set ran on one AWS g7.48xlarge: 8× RTX PRO 4500 Blackwell, 32 GB, PCIe, no NVLink. A 4B run on 8× H100 with NVLink follows. How to rerun: [GETTING_STARTED.md](GETTING_STARTED.md#reproducing-the-qwen35-2b-and-4b-results). `python bench/common/summarize.py <log directory>` prints the table rows from a run's logs. The Qwen3.5-9B, 27B and 35B-A3B results are in the [README](../README.md) and [GETTING_STARTED.md](GETTING_STARTED.md#reproducing-the-blogs-results).
+rdsp against MegatronMIMO and Megatron-Bridge, training Qwen3.5-2B and 4B on CORD-v2. The first set ran on one AWS g7.48xlarge: 8× RTX PRO 4500 Blackwell, 32 GB, PCIe, no NVLink. A 4B run on 8× H100 with NVLink follows. How to rerun: [GETTING_STARTED.md](GETTING_STARTED.md#reproducing-the-qwen35-2b-and-4b-results). `python bench/common/summarize.py <log directory>` prints the table rows from a run's logs. The Qwen3.5-9B, 27B (8, 9 and 16 GPUs) and 35B-A3B results are in the [README](../README.md) and [GETTING_STARTED.md](GETTING_STARTED.md#reproducing-the-blogs-results).
 
 ## Results: 8× RTX PRO 4500, PCIe
 

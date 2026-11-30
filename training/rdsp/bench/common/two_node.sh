@@ -10,6 +10,8 @@ RDSP=$(cd "$COMMON/../.." && pwd)
 export MODEL=${MODEL:-Qwen3.5-35B-A3B} GBS=${GBS:-128}
 case $MODEL in
   Qwen3.5-27B) export RECIPE=qwen35_vl_27b_sft_16gpu_h100_bf16_config LOGS_SUFFIX=-27b ;;
+  # 9B: Bridge ships only a 4-GPU SFT recipe (TP4); on 16 GPUs its data parallelism is 4
+  Qwen3.5-9B)  export RECIPE=qwen35_vl_9b_sft_4gpu_h100_bf16_config LOGS_SUFFIX=-9b ;;
   *)           export RECIPE=qwen35_vl_35b_a3b_sft_16gpu_h100_bf16_config LOGS_SUFFIX="" ;;
 esac
 export STEPS=${STEPS:-50}

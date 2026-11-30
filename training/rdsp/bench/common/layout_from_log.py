@@ -8,6 +8,9 @@ measured), so neither is picked by hand:
         "F L": layers on Megatron's first and last pipeline stage
         (model.num_layers_in_first/last_pipeline_stage), the middle stages equal, nearest to
         the cut rdsp measured and chose (fewest layers moved).
+    python3 layout_from_log.py megatron-layout <rdsp log>
+        rdsp's measured cut exactly, as Megatron's model.pipeline_model_parallel_layout
+        ("Et*a|t*b|...|t*zL": E the embedding and vision encoder, L the loss).
     python3 layout_from_log.py vision-width <rdsp log> <GPUs> [language GPUs per stage]
         k: GPUs for a vision-only first stage (--cuts 0,measured), from {2, 4, 8}, the language
         on the other GPUs as pipeline stages of 2 (or the given size, which must divide both
@@ -63,6 +66,14 @@ def megatron_cut(blocks: list[int], layers: int) -> tuple[int, int]:
     return best[1]
 
 
+def megatron_layout(blocks: list[int]) -> str:
+    """rdsp's cut (decoder layers per stage) as Megatron's pipeline layout string."""
+    stages = ["t" if n == 1 else f"t*{n}" if n else "" for n in blocks]
+    stages[0] = "E" + stages[0]
+    stages[-1] += "L"
+    return "|".join(stages)
+
+
 def vision_width(
     cuts: tuple,
     seconds: tuple,
@@ -96,6 +107,8 @@ def main(argv):
     if what == "megatron-cut":
         blocks = [b - a for a, b in last_stage_blocks(text)]
         print(*megatron_cut(blocks, int(argv[3])))
+    elif what == "megatron-layout":
+        print(megatron_layout([b - a for a, b in last_stage_blocks(text)]))
     elif what == "vision-width":
         m = measured_stages(text)
         layers = last_stage_blocks(text)[-1][1]

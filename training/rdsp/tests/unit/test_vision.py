@@ -43,6 +43,22 @@ def test_first_stage_encodes_its_first_images_and_the_rest_go_to_later_stages():
     assert routes[2]["need"] == [] and routes[3]["need"] == []
 
 
+def test_first_stage_only_keeps_each_image_on_the_first_stage_cell_that_needs_it():
+    """The encoder stays on the first stage's GPUs, as a stage that holds it would, but
+    batches its images: each cell encodes its own rows' images and the other stages none."""
+    inputs = step_inputs([[1, 1]] * 4)  # images 0..7 = (mb, row) in order
+    layout = VisionLayout(first=Grid(dp=2), world=4, first_stage_only=True)
+    routes = [route_images(inputs, layout, rank) for rank in range(4)]
+    assert [[image for image, *_ in r["own"]] for r in routes] == [
+        [0, 2, 4, 6],
+        [1, 3, 5, 7],
+        [],
+        [],
+    ]
+    assert routes[0]["need"] == [(0, 0, 0), (1, 2, 0), (2, 4, 0), (3, 6, 0)]  # (mb, image, owner)
+    assert routes[2]["need"] == [] and routes[3]["need"] == []
+
+
 def test_rows_without_images_are_skipped_and_tp_peers_all_receive():
     inputs = step_inputs([[1, 0], [0, 1]])
     layout = VisionLayout(first=Grid(dp=1, tp=2), world=2)  # one stage: it encodes all
@@ -238,6 +254,24 @@ def test_vision_schedule_encodes_ahead_and_backpropagates_once_gradients_exist()
         "forward5": ([3], []),
     }
     assert end == [5]
+
+
+def test_vision_schedule_encodes_and_backpropagates_chunks_of_microbatches():
+    """chunk=3 on 6 microbatches, 2 stages: each chunk's images in one encoder call before
+    the forward its first microbatch would have been encoded at (0-2 before forward 0, 3-5
+    before forward 1), and backpropagated in one call before the forward its last
+    microbatch would have been backpropagated at (0-2 before forward 4), or at the end."""
+    from ray_deepspeed_pipeline.vision import vision_schedule
+
+    ops = [(k, m, f"{k}{m}") for m in range(6) for k in ("forward", "backward")]
+    before, end = vision_schedule(ops, microbatches=set(range(6)), n_stages=2, chunk=3)
+    at = {ops[i][2]: v for i, v in before.items()}
+    assert at == {
+        "forward0": ([], [0, 1, 2]),
+        "forward1": ([], [3, 4, 5]),
+        "forward4": ([0, 1, 2], []),
+    }
+    assert end == [3, 4, 5]
 
 
 def test_engine_encodes_and_backpropagates_microbatch_by_microbatch():

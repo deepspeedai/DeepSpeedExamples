@@ -1,0 +1,9 @@
+# Runs the guide reports that are not in the search (configs.tsv): rdsp on another system's
+# layout or at another precision, and MIMO on 16 GPUs. Start them with M16_CONFIGS=$PWD/bench/matrix16/extra.tsv.
+id	model	framework	stage	command
+r27b-pp8-rc	27B	rdsp	screen	RECOMPUTE=1 m16_rdsp_pp8
+r27b-v2-fp32	27B	rdsp	screen	RECOMPUTE=1 m16_rdsp_vision 2 --grad-dtype fp32 --master-dtype fp32
+r9b-mimo-v2-l1d8	9B	rdsp	screen	m16_rdsp --stages 2 --cuts 0 --stage 0:gpus=2,tp=1,zero=1 --stage 1:gpus=8,tp=1,zero=1 --rows 8 --microbatches 16
+m9b-v8-l1d8-mbs8	9B	mimo	screen	m16_mimo tp=1,pp=1,dp=8,rank_offset=8 tp=1,pp=1,dp=8,rank_offset=0 8 8 8
+r9b-mimo-v8-l1d8	9B	rdsp	screen	m16_rdsp --stages 2 --cuts 0 --stage 0:gpus=8,tp=1,zero=1 --stage 1:gpus=8,tp=1,zero=1 --rows 8 --microbatches 16
+r27b-mimo-rows1	27B	rdsp	screen	m16_rdsp --stages 3 --cuts 0,measured --stage 0:gpus=1,tp=1,zero=1 --stage 1:gpus=4,tp=4,zero=1 --stage 2:gpus=4,tp=4,zero=1 --rows 1 --microbatches 128

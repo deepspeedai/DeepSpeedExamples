@@ -382,6 +382,17 @@ def worker_env(environ=None) -> dict:
     }
 
 
+def ray_runtime_env(environ=None) -> dict:
+    """What ray.init() starts this job's workers with: worker_env(), and, when RDSP_NSIGHT
+    holds a JSON object of `nsys profile` options (Ray's _nsight runtime-env plugin), every
+    worker process under Nsight Systems; traces go to the Ray session's logs/nsight."""
+    environ = os.environ if environ is None else environ
+    env = {"env_vars": worker_env(environ)}
+    if environ.get("RDSP_NSIGHT"):
+        env["_nsight"] = json.loads(environ["RDSP_NSIGHT"])
+    return env
+
+
 def optimizer_problem(args) -> str | None:
     """Why --master-dtype bf16/remainder or --fused-adam cannot apply as asked,
     or None. DeepSpeed reads the bf16 states only in its ZeRO-1/2 optimizer,
@@ -398,7 +409,8 @@ def optimizer_problem(args) -> str | None:
     flag = f"--master-dtype {args.master_dtype}"
     if args.grad_dtype != "bf16":
         return f"{flag} needs --grad-dtype bf16"
-    if args.colocated_vision:
+    # the replicated encoder keeps fp32 master weights: as exact as the remainder master
+    if args.colocated_vision and args.master_dtype != "remainder":
         return f"{flag}: the replicated encoder keeps fp32 states"
     for s in range(args.stages):
         o = overrides.get(s)
@@ -534,11 +546,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--vision-attn",
-        choices=("same", "varlen"),
+        choices=("same", "packed", "varlen"),
         default="same",
-        help="vision encoder attention: same as --attn, or varlen: PyTorch's "
-        "variable-length flash attention, one kernel per layer for all "
-        "images and no host sync per layer (CUDA)",
+        help="vision encoder attention: same as --attn; packed: SDPA without "
+        "reading the image lengths back from the GPU three times per layer; "
+        "varlen: PyTorch's variable-length flash attention, one kernel per "
+        "layer for all images and no such reads either (CUDA)",
     )
     p.add_argument(
         "--max-pixels",
@@ -591,6 +604,19 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="with --colocated-vision: encode and backpropagate images per "
         "microbatch inside the pipeline (less memory, can be slower)",
+    )
+    p.add_argument(
+        "--vision-first-stage",
+        action="store_true",
+        help="with --colocated-vision: keep the encoder on the first stage's GPUs, each "
+        "encoding its own rows' images in batches (ColocatedVision.first_stage_only)",
+    )
+    p.add_argument(
+        "--vision-chunk",
+        type=int,
+        default=1,
+        help="with --vision-per-microbatch: microbatches whose images go through the "
+        "encoder in one call (ColocatedVision.encode_chunk)",
     )
     p.add_argument(
         "--vision-compile",
@@ -671,6 +697,10 @@ def main(argv=None):
         from ray_deepspeed_pipeline.varlen_attention import use_varlen_vision_attention
 
         use_varlen_vision_attention(skeleton)
+    elif args.vision_attn == "packed":
+        from ray_deepspeed_pipeline.varlen_attention import use_packed_vision_attention
+
+        use_packed_vision_attention(skeleton)
     from ray_deepspeed_pipeline.partition import vision_token_ratio
 
     partition = partition_policy(args.cuts, ratio=lambda: vision_token_ratio(config, first))
@@ -682,7 +712,7 @@ def main(argv=None):
         apply_liger(skeleton)
         if args.moe_experts == "hf":
             restore_hf_experts(skeleton)
-    ray.init(ignore_reinit_error=True, runtime_env={"env_vars": worker_env()})
+    ray.init(ignore_reinit_error=True, runtime_env=ray_runtime_env())
 
     def build(partition, conf):
         pipeline_config = rdsp.PipelineConfig(
@@ -694,6 +724,8 @@ def main(argv=None):
                     recompute=args.vision_recompute,
                     compile=args.vision_compile,
                     encode_per_microbatch=args.vision_per_microbatch,
+                    first_stage_only=args.vision_first_stage,
+                    encode_chunk=args.vision_chunk,
                 )
                 if args.colocated_vision
                 else None
