@@ -25,7 +25,8 @@ def runs(pattern: str, values) -> list[str]:
 
 
 SCREEN = "logs/screen/{}"
-MIMO16 = "logs-jm/rep{}/screen/9B/mimo/m9b-v8-l1d8-mbs8.log"
+# the 9B runs with every system's images prepared before step 1, on one pair of machines
+PREPARED = "logs-rp/rep1/screen/9B/{}"
 # section heading -> {the row's first cells: (framework, its logs, GPUs its layout uses)}
 SECTIONS = {
     "### Qwen3.5-35B-A3B, 16 GPUs on two nodes": {
@@ -72,38 +73,23 @@ SECTIONS = {
     "### Qwen3.5-9B, 16 GPUs on two nodes": {
         "| rdsp | vision encoder": (
             "rdsp",
-            runs("logs-opt-o1{}/screen/9B/rdsp/r9b-v4.log", ("", "-rep2", "-rep3")),
+            [PREPARED.format("rdsp/r9b-v4.log")],
             16,
         ),
-        "| Megatron-Bridge |": (
-            "bridge",
-            runs(
-                "{}/screen/9B/bridge/b9b-tp1-mbs1.log", ("logs", "logs-owed-rep1", "logs-owed-rep2")
-            ),
-            16,
-        ),
+        "| Megatron-Bridge |": ("bridge", [PREPARED.format("bridge/b9b-replay.log")], 16),
         "| TorchTitan |": ("titan", [SCREEN.format("9B/titan/t9b-hsdp2x8.log")], 16),
     },
     "### MegatronMIMO, two nodes": {
-        "| 9B | 2 vision GPUs + DP8 | 10 | rdsp |": (
-            "rdsp",
-            runs("logs-final{}/screen/9B/rdsp/r9b-mimo-v2-l1d8.log", (1, 2, 3)),
-            10,
-        ),
-        "| 9B | 2 vision GPUs + DP8 | 10 | MegatronMIMO |": (
-            "mimo",
-            runs(
-                "{}/screen/9B/mimo/m9b-v2-l1d8-mbs8.log",
-                ("logs", "logs-owed-rep1", "logs-owed-rep2"),
-            ),
-            10,
-        ),
         "| 9B | 8 vision GPUs + DP8 | 16 | rdsp |": (
             "rdsp",
-            runs("logs-jm/rep{}/screen/9B/rdsp/r9b-mimo-v8-l1d8.log", (1, 2, 3)),
+            [PREPARED.format("rdsp/r9b-mimo-v8-l1d8.log")],
             16,
         ),
-        "| 9B | 8 vision GPUs + DP8 | 16 | MegatronMIMO |": ("mimo", runs(MIMO16, (1, 2, 3)), 16),
+        "| 9B | 8 vision GPUs + DP8 | 16 | MegatronMIMO |": (
+            "mimo",
+            [PREPARED.format("mimo/m9b-v8-replay.log")],
+            16,
+        ),
         "| 27B | 1 vision GPU + TP4 × PP2, 1 row a microbatch | 9 | rdsp |": (
             "rdsp",
             ["logs-mimo27-1/screen/27B/rdsp/r27b-mimo-rows1.log"],

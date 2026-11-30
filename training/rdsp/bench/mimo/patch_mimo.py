@@ -11,6 +11,9 @@ Changes, each asserted to match exactly once in the container's copy (NeMo 26.08
   2. gradients reduced in bf16 (ddp and the mixed-precision preset both set fp32)
   3. MIMO_RECOMPUTE=1 in the environment: every language-model layer recomputed (full, uniform,
      1 layer); the launcher has no recompute option
+  4. MIMO_REPLAY=1 in the environment: MIMO's own loader builds every batch of the run before step
+     1 and training reads them from memory, as rdsp and TorchTitan replay prepared rows. Without
+     it every MIMO rank prepares images while it trains, each vision rank all of them
 The stock file in the container is untouched: runs.sh copies it to /tmp, patches the copy and runs
 that, in a container removed after the run.
 """
@@ -45,6 +48,20 @@ EDITS = [
         "        standard_provider.recompute_num_layers = 1\n"
         '    if hasattr(standard_provider, "mtp_num_layers"):\n',
     ),
+    (
+        "        loader_iter: Iterator[dict[str, Any]] = iter(train_loader)\n",
+        "        loader_iter: Iterator[dict[str, Any]] = iter(train_loader)\n"
+        '        if os.environ.get("MIMO_REPLAY") == "1":\n'
+        "            from itertools import islice\n"
+        "            _n = cfg.train.train_iters * (\n"
+        "                cfg.train.global_batch_size // cfg.train.micro_batch_size\n"
+        "            )\n"
+        "            _batches = list(islice(loader_iter, _n))\n"
+        "            if len(_batches) != _n:\n"
+        '                raise RuntimeError(f"MIMO_REPLAY: {len(_batches)} of {_n} batches")\n'
+        '            print(f"MIMO_REPLAY: {_n} batches ready before step 1", flush=True)\n'
+        "            loader_iter = iter(_batches)\n",
+    ),
 ]
 for old, new in EDITS:
     n = src.count(old)
@@ -52,4 +69,4 @@ for old, new in EDITS:
         sys.exit(f"patch_mimo: expected 1 match, found {n}: {old.strip()[:70]!r}")
     src = src.replace(old, new)
 open(path, "w").write(src)
-print("patch_mimo: 4 edits applied to", path)
+print(f"patch_mimo: {len(EDITS)} edits applied to {path}")

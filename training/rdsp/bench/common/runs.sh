@@ -108,9 +108,14 @@ nsys_prefix() {  # nsys_prefix <report path>: a profiler prefix when NSYS_DELAY 
 }
 
 megatron() {  # megatron <log name> <tp> <pp>: the standard Bridge recipe
-  container "$(nsys_prefix "/workspace/nsys/$1") python -m torch.distributed.run --nproc_per_node=8 \
+  # BRIDGE_REPLAY=1: Bridge's loader builds every batch before step 1 (bridge_replay.py)
+  local script=scripts/training/run_recipe.py steps=""
+  if [ "${BRIDGE_REPLAY:-0}" = 1 ]; then
+    script=/rdsp/bench/common/bridge_replay.py steps="BRIDGE_REPLAY_STEPS=$STEPS"
+  fi
+  container "$steps $(nsys_prefix "/workspace/nsys/$1") python -m torch.distributed.run --nproc_per_node=8 \
     --nnodes $NNODES --node_rank ${NODE_RANK:-0} --master_addr ${MASTER_ADDR:-127.0.0.1} --master_port 29411 \
-    scripts/training/run_recipe.py \
+    $script \
     --recipe $RECIPE --step_func qwen3_vl_step $STD_TRAIN \
     model.tensor_model_parallel_size=$2 model.pipeline_model_parallel_size=$3 ${MEGATRON_EXTRA:-}" \
     2>&1 | tee "$LOGS/$1.log"
@@ -119,7 +124,8 @@ megatron() {  # megatron <log name> <tp> <pp>: the standard Bridge recipe
 mimo() {  # mimo <log name> <GPUs> <global microbatch> <language layout> <images layout>
   # MIMO_PATCH=1: a /tmp copy of MIMO's launcher with Bridge's memory settings
   # (bench/mimo/patch_mimo.py; the container's own file stays as shipped);
-  # MIMO_RECOMPUTE=1 then also recomputes every language layer
+  # MIMO_RECOMPUTE=1 then also recomputes every language layer, MIMO_REPLAY=1 builds every batch
+  # before step 1 (images prepared before training, as rdsp's replayed rows)
   local script=examples/megatron_mimo/qwen35_vl/finetune_qwen35_vl.py prep=""
   if [ -n "${MIMO_PATCH:-}" ]; then
     prep="cp $script /tmp/mimo_mem.py && python /rdsp/bench/mimo/patch_mimo.py /tmp/mimo_mem.py &&"
@@ -131,7 +137,7 @@ mimo() {  # mimo <log name> <GPUs> <global microbatch> <language layout> <images
   [ "${NODE_RANK:-0}" = 0 ] && nproc=${MIMO_NPROC0:-$nproc}
   [ "${NODE_RANK:-0}" = 1 ] && nproc=${MIMO_NPROC1:-$nproc}
   [ "${NODE_RANK:-0}" = 2 ] && nproc=${MIMO_NPROC2:-$nproc}
-  container "$prep MIMO_RECOMPUTE=${MIMO_RECOMPUTE:-0} $(nsys_prefix "/workspace/nsys/$1") python -m torch.distributed.run --nproc_per_node=$nproc \
+  container "$prep MIMO_RECOMPUTE=${MIMO_RECOMPUTE:-0} MIMO_REPLAY=${MIMO_REPLAY:-0} $(nsys_prefix "/workspace/nsys/$1") python -m torch.distributed.run --nproc_per_node=$nproc \
     --nnodes $NNODES --node_rank ${NODE_RANK:-0} --master_addr ${MASTER_ADDR:-127.0.0.1} --master_port 29412 \
     $script $MIMO_TRAIN --micro-batch-size $3 \
     --run-name $1 --component language=$4 --component images=$5" 2>&1 | tee "$LOGS/$1.log"

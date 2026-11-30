@@ -126,6 +126,14 @@ def test_bridge(tmp_path):
     assert "model.sequence_parallel=false" not in out
 
 
+@pytest.mark.parametrize("replay", [None, "1"])
+def test_bridge_replay_reaches_both_nodes(tmp_path, replay):
+    env = {} if replay is None else {"BRIDGE_REPLAY": replay}
+    code, out, _ = dry(tmp_path, "m16_bridge 1 1", framework="bridge", **env)
+    assert code == 0, out
+    assert f"BRIDGE_REPLAY={replay or 0} " in out
+
+
 def test_bridge_tp1_turns_sequence_parallel_off(tmp_path):
     code, out, _ = dry(tmp_path, "m16_bridge 1 2", framework="bridge")
     assert code == 0, out
@@ -240,6 +248,20 @@ def test_mimo_settings_reach_both_nodes(tmp_path):
     assert "MIMO_RECOMPUTE=1" in out
     # 8 data workers, as Bridge runs (MIMO's launcher defaults to 2)
     assert "MIMO_EXTRA=--num-workers 8" in out
+    assert "MIMO_REPLAY=0" in out  # images prepared while training, unless asked
+
+
+def test_mimo_replay_reaches_both_nodes_and_the_container(tmp_path):
+    code, out, _ = dry(
+        tmp_path,
+        "m16_mimo tp=1,pp=1,dp=8,rank_offset=8 tp=1,pp=1,dp=8,rank_offset=0 8 8 8",
+        framework="mimo",
+        MIMO_REPLAY="1",
+    )
+    assert code == 0, out
+    assert "MIMO_REPLAY=1" in out
+    runs = open(os.path.join(ROOT, "bench", "common", "runs.sh")).read()
+    assert "MIMO_REPLAY=${MIMO_REPLAY:-0}" in runs
 
 
 def listed(run_id):

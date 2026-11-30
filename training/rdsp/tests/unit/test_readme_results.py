@@ -39,29 +39,16 @@ README = {
         ("titan", ["logs/screen/27B/titan/t27b-hsdp2x8-rc.log"]),
     ),
     "9B": (
-        ("rdsp", [f"logs-opt-o1{r}/screen/9B/rdsp/r9b-v4.log" for r in ("", "-rep2", "-rep3")]),
-        (
-            "bridge",
-            [
-                f"{d}/screen/9B/bridge/b9b-tp1-mbs1.log"
-                for d in ("logs", "logs-owed-rep1", "logs-owed-rep2")
-            ],
-        ),
+        ("rdsp", ["logs-rp/rep1/screen/9B/rdsp/r9b-v4.log"]),
+        ("bridge", ["logs-rp/rep1/screen/9B/bridge/b9b-replay.log"]),
         ("titan", ["logs/screen/9B/titan/t9b-hsdp2x8.log"]),
     ),
 }
 # rdsp's throughput over MegatronMIMO's: (rdsp's logs, MIMO's logs)
 MIMO = {
-    "9B on 10 GPUs": (
-        [f"logs-final{i}/screen/9B/rdsp/r9b-mimo-v2-l1d8.log" for i in (1, 2, 3)],
-        [
-            f"{d}/screen/9B/mimo/m9b-v2-l1d8-mbs8.log"
-            for d in ("logs", "logs-owed-rep1", "logs-owed-rep2")
-        ],
-    ),
     "9B on 16 GPUs": (
-        [f"logs-jm/rep{i}/screen/9B/rdsp/r9b-mimo-v8-l1d8.log" for i in (1, 2, 3)],
-        [f"logs-jm/rep{i}/screen/9B/mimo/m9b-v8-l1d8-mbs8.log" for i in (1, 2, 3)],
+        ["logs-rp/rep1/screen/9B/rdsp/r9b-mimo-v8-l1d8.log"],
+        ["logs-rp/rep1/screen/9B/mimo/m9b-v8-replay.log"],
     ),
     "27B on 9 GPUs": (
         ["logs-mimo27-1/screen/27B/rdsp/r27b-mimo-rows1.log"],

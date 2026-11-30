@@ -24,4 +24,4 @@ The benchmark scripts: rdsp against Megatron-Bridge, MegatronMIMO and TorchTitan
 | TorchTitan on Bridge's rows | `torchtitan/run.sh` (one node), `torchtitan/run_two_node.sh`, `torchtitan/setup_box.sh` | `torchtitan/logs/` |
 | Vision encoder alone | `encoder/enc_bench.py`, `encoder/grids.py` | the JSON given with `--out` |
 | Two-node helpers | `cluster/both.sh`, `ray_cluster.sh`, `efa_env.sh`, `nccl_check.sh` | `~/both-<time>.log` on node 2 |
-| Shared by the scripts above | `common/runs.sh` (Bridge, MIMO and rdsp cases in the NeMo container), `two_node.sh`, `meg_extra_bf16.txt`, `export_bridge_batches.py`, `medians.py`, `summarize.py`, `layout_from_log.py` | `$LOGS/<case>.log` |
+| Shared by the scripts above | `common/runs.sh` (Bridge, MIMO and rdsp cases in the NeMo container), `two_node.sh`, `meg_extra_bf16.txt`, `export_bridge_batches.py`, `bridge_replay.py` (Bridge on prepared images), `medians.py`, `summarize.py`, `layout_from_log.py` | `$LOGS/<case>.log` |
