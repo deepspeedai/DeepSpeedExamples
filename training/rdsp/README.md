@@ -17,10 +17,10 @@ Qwen3.5 vision-language models on H100 GPUs, trained on CORD-v2. Median time per
 | Qwen3.5-9B (dense) | 16, two nodes | **3.17 s** | 3.23 s | 4.93 s |
 
 - That is 1.47× Megatron-Bridge's throughput and 1.65× TorchTitan's on the 35B, 1.16× and 1.16× on the 27B, and 1.02× and 1.56× on the 9B, where 1.02× is a tie.
-- Against MegatronMIMO on MIMO's own layouts, rdsp's throughput is 0.96× on the 9B (16 GPUs) and 0.95× on the 27B (9 GPUs). MIMO cannot train the 35B.
+- Against MegatronMIMO on MIMO's own layouts, rdsp's throughput is 1.04× on the 9B (16 GPUs) and 1.05× on the 27B (9 GPUs, two rows per microbatch). MIMO cannot train the 35B.
 - rdsp ran every model with the vision encoder on its own stage (4 GPUs on the 35B and the 9B, 2 on the 27B) and the decoder over 2-GPU stages, at its own measured cuts. Megatron-Bridge used the layout of NVIDIA's H100 recipe with hybrid expert-parallel communication on the 35B, rdsp's cut over eight 2-GPU stages on the 27B, and plain data parallelism on the 9B. TorchTitan sharded over all GPUs, with expert parallelism on the 35B.
 
-rdsp's 35B and 27B numbers are three runs averaged; every other number is one run. On the 9B every system's images were prepared before training. On the larger models Megatron-Bridge, and MIMO on the 27B, prepare them while training. Settings and commands for each number: [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md#reproducing-the-blogs-results). Earlier Qwen3.5-2B and 4B results on 8 GPUs: [docs/BENCHMARK_RESULTS.md](docs/BENCHMARK_RESULTS.md).
+rdsp's 35B and 27B numbers, and its MIMO comparisons, are three runs averaged (MIMO's are two); every other number is one run. The MIMO comparisons use later rdsp code than the step times above. Images were prepared before training on the 9B and in both MIMO comparisons; on the larger models Megatron-Bridge prepares them while training. Settings and commands for each number: [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md#reproducing-the-blogs-results). Earlier Qwen3.5-2B and 4B results on 8 GPUs: [docs/BENCHMARK_RESULTS.md](docs/BENCHMARK_RESULTS.md).
 
 ## Install
 

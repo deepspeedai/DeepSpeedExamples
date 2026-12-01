@@ -8,6 +8,7 @@ gradients must equal the unsplit modules'."""
 import os
 import tempfile
 
+import pytest
 import torch
 import torch.distributed as dist
 import torch.multiprocessing as mp
@@ -170,3 +171,42 @@ def test_tied_embedding_and_head_stay_one_parameter():
         for rank in range(TP):
             r = torch.load(os.path.join(d, f"r{rank}.pt"))
             assert r["shared"] and r["params"] == 2 and r["grad"], r
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+@pytest.mark.parametrize("chunk", [1, 3, 1024])
+def test_the_unsharded_loss_is_cross_entropys_whatever_the_chunk(monkeypatch, dtype, chunk):
+    from ray_deepspeed_pipeline import vocab_parallel
+
+    monkeypatch.setattr(vocab_parallel, "_LOSS_CHUNK", chunk)
+    g = torch.Generator().manual_seed(3)
+    logits = (torch.randn(2, 9, 33, generator=g) * 4).to(dtype)
+    labels = torch.randint(0, 33, (2, 9), generator=g)
+    labels[0, 2:5] = -100
+    labels[1] = -100  # a whole row with nothing to learn
+    ours, theirs = logits.clone().requires_grad_(), logits.clone().requires_grad_()
+    got = next_token_loss_sum(ours, labels)
+    want = F.cross_entropy(
+        theirs[:, :-1].float().reshape(-1, 33),
+        labels[:, 1:].reshape(-1),
+        ignore_index=-100,
+        reduction="sum",
+    )
+    got.backward()
+    want.backward()
+    assert torch.allclose(got.float(), want.float(), atol=1e-4)
+    assert ours.grad.dtype is dtype
+    assert torch.allclose(
+        ours.grad.float(), theirs.grad.float(), atol=2e-2 if dtype is torch.bfloat16 else 1e-5
+    )
+
+
+def test_a_weighted_token_mean_scales_the_gradient_once():
+    logits = torch.randn(1, 5, 7).requires_grad_()
+    labels = torch.tensor([[1, 2, 3, 4, 5]])
+    total = next_token_loss_sum(logits, labels)
+    (total * 0.25).backward()
+    half = logits.grad.clone()
+    logits.grad = None
+    (next_token_loss_sum(logits, labels) * 0.25).backward()
+    assert torch.allclose(half, logits.grad)

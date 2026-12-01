@@ -14,6 +14,8 @@ Changes, each asserted to match exactly once in the container's copy (NeMo 26.08
   4. MIMO_REPLAY=1 in the environment: MIMO's own loader builds every batch of the run before step
      1 and training reads them from memory, as rdsp and TorchTitan replay prepared rows. Without
      it every MIMO rank prepares images while it trains, each vision rank all of them
+  5. MIMO_PIN=1 in the environment: every rank runs on the CPUs of its GPU's socket (GPUs 0-3 on
+     NUMA node 0, 4-7 on node 1 of a p5.48xlarge), as NVIDIA's recipes do with numactl
 The stock file in the container is untouched: runs.sh copies it to /tmp, patches the copy and runs
 that, in a container removed after the run.
 """
@@ -63,10 +65,23 @@ EDITS = [
         "            loader_iter = iter(_batches)\n",
     ),
 ]
+PIN = """
+if os.environ.get("MIMO_PIN") == "1":
+    _node = int(os.environ["LOCAL_RANK"]) // 4
+    _cpus = set()
+    for _part in open(f"/sys/devices/system/node/node{_node}/cpulist").read().strip().split(","):
+        _first, _, _last = _part.partition("-")
+        _cpus.update(range(int(_first), int(_last or _first) + 1))
+    os.sched_setaffinity(0, _cpus)
+    print(f"MIMO_PIN: rank {os.environ['LOCAL_RANK']} on NUMA node {_node}", flush=True)
+"""
+if src.count("import os\n") < 1:
+    sys.exit("patch_mimo: no 'import os' line")
+src = src.replace("import os\n", "import os\n" + PIN, 1)
 for old, new in EDITS:
     n = src.count(old)
     if n != 1:
         sys.exit(f"patch_mimo: expected 1 match, found {n}: {old.strip()[:70]!r}")
     src = src.replace(old, new)
 open(path, "w").write(src)
-print(f"patch_mimo: {len(EDITS)} edits applied to {path}")
+print(f"patch_mimo: {len(EDITS) + 1} edits applied to {path}")

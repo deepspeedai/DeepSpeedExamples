@@ -34,6 +34,7 @@ import torch.nn.functional as F
 
 import ray_deepspeed_pipeline as rdsp
 from ray_deepspeed_pipeline.config import MASTER_WEIGHTS_KEY, OPTIMIZER_GROUP_NUMEL_KEY
+from ray_deepspeed_pipeline.gated_norm import fuse_gated_norms
 from train import parse_stage
 
 COLORS = ["red", "green", "blue", "yellow", "purple", "orange", "white", "black"]
@@ -188,12 +189,26 @@ token_loss_sum = rdsp.next_token_loss_sum
 def token_loss_sum_liger(logits, labels):
     """token_loss_sum with Liger's cross entropy: computed in fp32 chunk by
     chunk from bf16 logits, gradient written in place, so no fp32 copy of
-    the (vocabulary-wide) logits."""
+    the (vocabulary-wide) logits. The per-token losses, in the logits' dtype,
+    are summed here in fp32: the sum in bf16 drops 0.2% of the total."""
     from liger_kernel.transformers import LigerCrossEntropyLoss
 
-    return LigerCrossEntropyLoss(ignore_index=-100, reduction="sum")(
+    per_token = LigerCrossEntropyLoss(ignore_index=-100, reduction="none")(
         logits[:, :-1].reshape(-1, logits.shape[-1]), labels[:, 1:].reshape(-1).to(logits.device)
     )
+    return per_token.float().sum()
+
+
+def sharded_loss_sum_liger(logits, labels):
+    """The loss of a stage whose output head may hold part of the vocabulary: next_token_loss_sum
+    on a shard, Liger's kernel where this rank holds the whole vocabulary (2 ms where PyTorch's
+    takes 10 for one 2,048-token row of 248k)."""
+    if getattr(logits, "vocab_shard", None) is not None:
+        return rdsp.next_token_loss_sum(logits, labels)
+    return token_loss_sum_liger(logits, labels)
+
+
+sharded_loss_sum_liger.takes_vocab_shards = True
 
 
 def apply_liger(model):
@@ -210,6 +225,7 @@ def apply_liger(model):
         cross_entropy=False,
         fused_linear_cross_entropy=False,
     )
+    fuse_gated_norms(model)
 
 
 def restore_hf_experts(model) -> int:
@@ -278,7 +294,7 @@ def calibrated_policy(args, engine, data, estimate):
 def loss_function(args):
     """The stage loss for --loss / --liger / --sharded-loss."""
     if args.sharded_loss:
-        token_sum = rdsp.next_token_loss_sum
+        token_sum = sharded_loss_sum_liger if args.liger else rdsp.next_token_loss_sum
     elif args.liger:
         token_sum = token_loss_sum_liger
     else:
@@ -322,6 +338,7 @@ def ds_config(args, lr: float | None = None) -> dict:
             "stage": args.zero,
             "reduce_bucket_size": int(5e7),
             "allgather_bucket_size": int(5e7),
+            **({"overlap_comm": True} if getattr(args, "overlap_comm", False) else {}),
         },
         "gradient_clipping": 0.0,
         # DeepSpeed's CPU Adam under optimizer offload, PyTorch's AdamW otherwise
@@ -540,6 +557,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="PyTorch's fused AdamW instead of its default foreach AdamW, "
         "which needs a temporary as large as the fp32 master weights",
+    )
+    p.add_argument(
+        "--overlap-comm",
+        action="store_true",
+        help="ZeRO reduces each parameter's gradients over the data-parallel ranks while the "
+        "last microbatch's backward is still running, instead of after it",
     )
     p.add_argument(
         "--attn", default="sdpa", help="attention implementation (sdpa, flash_attention_2, ...)"

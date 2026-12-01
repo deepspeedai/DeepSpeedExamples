@@ -104,7 +104,7 @@ m16_mimo() {
   _m16_do bash "$BOTH" env MODEL="$MODEL" GBS="$GBS" STEPS="$STEPS" LOGS="$LOGS" \
     MIMO_PATCH=1 MIMO_NAME="$ID" MIMO_GPUS=$((n0 + n1)) MIMO_MBS="$mbs" MIMO_NPROC0="$n0" \
     MIMO_NPROC1="$n1" MIMO_LANGUAGE="$language" MIMO_IMAGES="$images" \
-    MIMO_RECOMPUTE="${MIMO_RECOMPUTE:-0}" MIMO_REPLAY="${MIMO_REPLAY:-0}" MIMO_EXTRA="--num-workers 8 ${MIMO_EXTRA:-}" \
+    MIMO_RECOMPUTE="${MIMO_RECOMPUTE:-0}" MIMO_REPLAY="${MIMO_REPLAY:-0}" MIMO_PIN="${MIMO_PIN:-0}" MIMO_EXTRA="--num-workers 8 ${MIMO_EXTRA:-}" \
     bash "$RUNS" mimo-layout
   local rc=$?
   _m16_fetch

@@ -137,7 +137,7 @@ mimo() {  # mimo <log name> <GPUs> <global microbatch> <language layout> <images
   [ "${NODE_RANK:-0}" = 0 ] && nproc=${MIMO_NPROC0:-$nproc}
   [ "${NODE_RANK:-0}" = 1 ] && nproc=${MIMO_NPROC1:-$nproc}
   [ "${NODE_RANK:-0}" = 2 ] && nproc=${MIMO_NPROC2:-$nproc}
-  container "$prep MIMO_RECOMPUTE=${MIMO_RECOMPUTE:-0} MIMO_REPLAY=${MIMO_REPLAY:-0} $(nsys_prefix "/workspace/nsys/$1") python -m torch.distributed.run --nproc_per_node=$nproc \
+  container "$prep MIMO_RECOMPUTE=${MIMO_RECOMPUTE:-0} MIMO_REPLAY=${MIMO_REPLAY:-0} MIMO_PIN=${MIMO_PIN:-0} $(nsys_prefix "/workspace/nsys/$1") python -m torch.distributed.run --nproc_per_node=$nproc \
     --nnodes $NNODES --node_rank ${NODE_RANK:-0} --master_addr ${MASTER_ADDR:-127.0.0.1} --master_port 29412 \
     $script $MIMO_TRAIN --micro-batch-size $3 \
     --run-name $1 --component language=$4 --component images=$5" 2>&1 | tee "$LOGS/$1.log"

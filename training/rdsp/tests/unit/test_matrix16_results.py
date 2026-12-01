@@ -82,27 +82,22 @@ SECTIONS = {
     "### MegatronMIMO, two nodes": {
         "| 9B | 8 vision GPUs + DP8 | 16 | rdsp |": (
             "rdsp",
-            [PREPARED.format("rdsp/r9b-mimo-v8-l1d8.log")],
+            runs("logs-fy/rep{}/screen/9B/rdsp/r9b-fix.log", (8, 9, 10)),
             16,
         ),
         "| 9B | 8 vision GPUs + DP8 | 16 | MegatronMIMO |": (
             "mimo",
-            [PREPARED.format("mimo/m9b-v8-replay.log")],
+            runs("logs-fy/rep{}/screen/9B/mimo/m9b-replay-pin.log", (1, 10)),
             16,
         ),
-        "| 27B | 1 vision GPU + TP4 × PP2, 1 row a microbatch | 9 | rdsp |": (
+        "| 27B | 1 vision GPU + TP4 × PP2, 2 rows a microbatch | 9 | rdsp |": (
             "rdsp",
-            ["logs-mimo27-1/screen/27B/rdsp/r27b-mimo-rows1.log"],
-            9,
-        ),
-        "| 27B | 1 vision GPU + TP4 × PP2, 1 row a microbatch | 9 | MegatronMIMO |": (
-            "mimo",
-            [SCREEN.format("27B/mimo/m27b-v1-l42-mbs1.log")],
+            runs("logs-fy/rep{}/screen/27B/rdsp/r27b-c33-rc1s2rc0.log", (6, 10, 11)),
             9,
         ),
         "| 27B | 1 vision GPU + TP4 × PP2, 2 rows a microbatch | 9 | MegatronMIMO |": (
             "mimo",
-            [SCREEN.format("27B/mimo/m27b-v1-l42-mbs2.log")],
+            runs("logs-fy/rep{}/screen/27B/mimo/m27b-replay-mbs2-pin.log", (1, 10)),
             9,
         ),
     },

@@ -37,6 +37,7 @@ from ray_deepspeed_pipeline.losses import token_weight
 from ray_deepspeed_pipeline.varlen_attention import register_if_used
 from ray_deepspeed_pipeline.vision import vision_schedule
 from ray_deepspeed_pipeline.wire import from_wire
+from ray_deepspeed_pipeline.worker_host import freeze_heap, pin_to_gpu_socket
 
 _VISION_FILE = "colocated_vision.pt"
 
@@ -111,6 +112,9 @@ class _PhaseTimer:
             if torch.cuda.is_available():  # GB now, and peak since the last report
                 ms["mem_gb"] = round(torch.cuda.memory_allocated() / 2**30, 2)
                 ms["peak_gb"] = round(torch.cuda.max_memory_allocated() / 2**30, 2)
+                # NCCL, the CUDA context, other libraries: not the allocator's
+                free, total = torch.cuda.mem_get_info()
+                ms["outside_gb"] = round((total - free - torch.cuda.memory_reserved()) / 2**30, 2)
                 torch.cuda.reset_peak_memory_stats()
             print(json.dumps({"rdsp_profile": where, **ms}), flush=True)
             self.records.append({**where, **ms})
@@ -183,6 +187,7 @@ class StageWorkerActor:
         load_meta_parameters(module, init["weights"])
         if init["backend"] == "nccl":
             torch.cuda.set_device(0)
+            pin_to_gpu_socket()
             module = module.to("cuda")
         torch.distributed.init_process_group(
             init["backend"],
@@ -384,6 +389,8 @@ class StageWorkerActor:
         """One step, under the torch profiler when RDSP_TORCH_PROFILE names it."""
         at = os.environ.get("RDSP_TORCH_PROFILE")
         self._steps_run = getattr(self, "_steps_run", 0) + 1
+        if self._steps_run == 2:  # after the first step, which compiles and fills the caches
+            freeze_heap()
         if at is None or self._steps_run - 1 != int(at):
             return self._run_step(*args, **kwargs)
         from torch.profiler import ProfilerActivity, profile

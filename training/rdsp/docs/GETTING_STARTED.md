@@ -68,7 +68,7 @@ Each script in `recipes/` is one layout with a published result, plus a text-onl
 |---|---|
 | Software | DeepSpeed 53a2ac4 (rdsp), Megatron-Bridge v0.6.0 in the NeMo 26.08 container (also MegatronMIMO), TorchTitan 3c36a77 on torch 2.16.0.dev20261012, Hugging Face Transformers 5.17.0 |
 | Hardware | AWS p5.48xlarge: 8× H100 80GB, NVLink, 32 EFA cards; two nodes in one cluster placement group |
-| Data | CORD-v2, every row padded to 2,048 tokens; rdsp and TorchTitan replay the rows Megatron-Bridge's loader exports, in the same order. Megatron-Bridge and MegatronMIMO prepare images while they train, except on the two-node 9B, where `BRIDGE_REPLAY=1` and `MIMO_REPLAY=1` make their own loaders build every batch before step 1 |
+| Data | CORD-v2, every row padded to 2,048 tokens; rdsp and TorchTitan replay the rows Megatron-Bridge's loader exports, in the same order. Megatron-Bridge and MegatronMIMO prepare images while they train, except where `BRIDGE_REPLAY=1` (the two-node 9B) and `MIMO_REPLAY=1` (the two-node 9B and 27B) make their own loaders build every batch before step 1 |
 | Optimizer | AdamW, learning rate 1e-5 constant, betas 0.9 / 0.95, eps 1e-8; no weight decay, clipping or warm-up |
 | Loss | Mean over the step's supervised tokens. MegatronMIMO trains on the mean per microbatch; in its earlier runs rdsp did too |
 | Precision | rdsp and Bridge: BF16 gradients, FP32 master weights stored as BF16 plus a 16-bit remainder (`bench/common/meg_extra_bf16.txt` for Bridge). TorchTitan: FP32 weights and gradients, reduced in BF16. MegatronMIMO: as rdsp in the two-node runs (patched launcher). Its earlier 9B runs: FP32 gradients and master weights on both |
@@ -227,33 +227,39 @@ rdsp is 1.02× Megatron-Bridge, a tie, and 1.56× TorchTitan.
 
 ### MegatronMIMO, two nodes
 
-128 rows a step, no recompute, rdsp on MIMO's own layouts. The blog's Table 4. The launcher is patched as for the earlier 27B runs below: BF16 gradients and the 16-bit-remainder master, as rdsp.
+128 rows a step, rdsp on MIMO's own layouts. The blog's Table 4. The launcher is patched as for the earlier 27B runs below: BF16 gradients and the 16-bit-remainder master, as rdsp.
 
 ```bash
-bash bench/matrix16/run.sh screen '^(m27b-v1-l42-mbs1|m27b-v1-l42-mbs2)$' 15
 X=$PWD/bench/matrix16/extra.tsv
-M16_CONFIGS=$X bash bench/matrix16/run.sh screen '^(m9b-v8-replay|r9b-mimo-v8-l1d8|r27b-mimo-rows1)$' 15
-M16_CONFIGS=$X bash bench/matrix16/run.sh screen '^(m9b-v2-replay|r9b-mimo-v2-l1d8)$' 15   # 10 GPUs, below
+for M16_LOGS in bench/matrix16/logs/rep1 bench/matrix16/logs/rep2 bench/matrix16/logs/rep3; do
+  export M16_LOGS
+  M16_CONFIGS=$X bash bench/matrix16/run.sh screen '^(r9b-mimo-v8-l1d8|r27b-mimo-rows2)$' 15
+  M16_CONFIGS=$X bash bench/matrix16/run.sh screen '^(m9b-v8-replay-pin|m27b-mbs2-replay-pin)$' 15
+done
+M16_CONFIGS=$X bash bench/matrix16/run.sh screen '^(m9b-v8-replay|m27b-mbs2-replay)$' 15         # unpinned, below
+M16_CONFIGS=$X bash bench/matrix16/run.sh screen '^(m9b-v2-replay|r9b-mimo-v2-l1d8)$' 15         # 10 GPUs, below
 ```
 
-Every row is one run.
+All rows come from one pair of machines. Both systems had their images prepared before step 1 (`MIMO_REPLAY=1` for MIMO) and ran each process on the CPUs of its GPU's socket (`MIMO_PIN=1` for MIMO; rdsp does it by itself).
 
 | Model | Layout | GPUs | System | Runs | Step time | Tokens/s per GPU used |
 |---|---|---|---|---|---|---|
-| 9B | 8 vision GPUs + DP8 | 16 | rdsp | 1 | 3.94 s | 4,154 |
-| 9B | 8 vision GPUs + DP8 | 16 | MegatronMIMO | 1 | 3.78 s | 4,334 |
-| 27B | 1 vision GPU + TP4 × PP2, 1 row a microbatch | 9 | rdsp | 1 | 30.84 s | 944 |
-| 27B | 1 vision GPU + TP4 × PP2, 1 row a microbatch | 9 | MegatronMIMO | 1 | 29.25 s | 996 |
-| 27B | 1 vision GPU + TP4 × PP2, 2 rows a microbatch | 9 | MegatronMIMO | 1 | 17.24 s | 1,690 |
+| 9B | 8 vision GPUs + DP8 | 16 | rdsp | 3 | 3.55 s | 4,610 |
+| 9B | 8 vision GPUs + DP8 | 16 | MegatronMIMO | 2 | 3.71 s | 4,416 |
+| 27B | 1 vision GPU + TP4 × PP2, 2 rows a microbatch | 9 | rdsp | 3 | 14.12 s | 2,062 |
+| 27B | 1 vision GPU + TP4 × PP2, 2 rows a microbatch | 9 | MegatronMIMO | 2 | 14.90 s | 1,955 |
 
-rdsp's throughput is 0.96× MIMO's on the 9B and 0.95× on the 27B.
+rdsp's throughput is 1.04× MIMO's on the 9B and 1.05× on the 27B. The runs of one row lie within 1% of each other.
 
 **Read with care:**
-- **Images on the 9B.** Both systems trained on images prepared before step 1 (`MIMO_REPLAY=1` for MIMO). Every MIMO vision GPU's loader prepares all of a microbatch's images and keeps its share, so preparing them while training took MIMO 6.31 s a step on this layout (three runs, another pair of the same machines). On the 27B MIMO prepares its one vision GPU's images while training.
-- **MIMO's most efficient 9B layout.** It is 2 vision GPUs + DP8 on 10 GPUs: 4.52 s, 5,803 tokens/s per GPU (one run, prepared images). rdsp's run on it had three steps of 8-10 s among the ten counted, cause not known, so the table leaves it out.
-- **27B at two rows.** rdsp runs out of memory on this layout at two rows per microbatch, so the 0.95× compares one row, one run each.
-- **Layouts that failed.** Language models on TP4 × PP2 or TP2 × PP4 with eight vision GPUs (9B) stopped with a gradient of the wrong shape (948 rows against 950). With two vision GPUs the 27B stopped on the same error (946 against 972) or on MIMO's rule that the vision encoder's data parallelism may not exceed the language model's. The 16-GPU layout ran out of memory at 16 rows per microbatch.
-- **Code.** rdsp's 27B run predates the step data travelling as arrays (`wire.py`); its 9B runs have it.
+- **Code.** rdsp's runs here use later code than the tables above, which were not repeated with it. One of the three 27B runs predates a change to the loss, which the 27B does not use.
+- **Switches.** New since the tables above, on by default, for ZeRO 0 and 1 without offload or expert parallelism: gradients added inside the matmul (`RDSP_FUSED_GRAD_ADD=0` turns it off). For tensor-parallel stages: one all-reduce for layers sharing an input (`RDSP_SHARE_TP_ALLREDUCE=0`). For every stage worker: CPU pinning (`RDSP_PIN_CPUS=0`) and a frozen Python heap after the first step (`RDSP_FREEZE_HEAP=0`). Without clipping or loss scaling ZeRO's gradient norm is not computed, so `get_global_grad_norm()` returns 0.
+- **Losses.** The first step agrees within 0.03% on both models. Later steps differ between the two systems: on the 27B, the fifth step is 0.103–0.109 with rdsp and 0.082–0.084 with MIMO.
+- **Recompute and cut.** On the 27B rdsp recomputes one block of the first language stage and puts 33 blocks there and 31 on the last one, chosen by timing a few cuts. MIMO recomputes nothing.
+- **MIMO's 27B at four rows.** It was not run in these settings. An earlier run with images prepared while training took 17.33 s with full recompute, against 17.24 s at two rows.
+- **Pinning.** Without it, MIMO takes 3.79 s on the 9B and 15.07 s on the 27B (one run each).
+- **MIMO's most efficient 9B layout.** It is 2 vision GPUs + DP8 on 10 GPUs: 4.52 s, 5,803 tokens/s per GPU (one run, prepared images, not pinned). rdsp's run on it had three steps of 8-10 s among the ten counted, cause not known, so the table leaves it out.
+- **Layouts that failed.** Language models on TP4 × PP2 or TP2 × PP4 with eight vision GPUs (9B) stopped with a gradient of the wrong shape (948 rows against 950). With two vision GPUs the 27B stopped on the same error (946 against 972) or on MIMO's rule that the vision encoder's data parallelism may not exceed the language model's. MIMO's 9B layout ran out of memory at two rows per GPU without recompute, and so did rdsp's.
 
 ### Vision encoder alone
 

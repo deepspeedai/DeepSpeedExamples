@@ -22,6 +22,8 @@ import torch
 
 from ray_deepspeed_pipeline.config import MASTER_WEIGHTS_KEY, OPTIMIZER_GROUP_NUMEL_KEY
 from ray_deepspeed_pipeline.errors import CheckpointError, ValidationError
+from ray_deepspeed_pipeline.fused_grad_accumulation import GradAccumulation, fuse_linear_grads
+from ray_deepspeed_pipeline.tp_input_grads import share_input_grad_reductions
 
 # TP plan style -> AutoTP layer spec fields
 _TP_SPECS = {
@@ -199,6 +201,47 @@ def _without_throughput_timer(conf: dict) -> dict:
     itself. An explicit "timers" setting in the config is kept."""
     conf.setdefault("timers", {"throughput": {"enabled": False}})
     return conf
+
+
+def _without_division_by_one(engine) -> None:
+    """The engine divides the gradient of every module output by
+    gradient_accumulation_steps, which a stage engine sets to 1: a copy of that
+    gradient per microbatch, as large as the whole logits tensor on the last
+    stage."""
+    if getattr(engine, "_backward_prologue_per_tensor", None) is not None and (
+        engine.gradient_accumulation_steps() == 1
+    ):
+        engine._backward_prologue_per_tensor = lambda grad: grad
+
+
+def _plain_stage_gradients(ds_config: dict) -> bool:
+    """Whether the stage accumulates gradients in param.grad and nothing rewrites them on the way:
+    ZeRO 0 or 1 without offload or expert parallelism. Elsewhere (ZeRO 2 and 3 partition or move
+    the gradients, offload and AutoEP handle them in their own hooks) the layers keep autograd's
+    own accumulation."""
+    zero = ds_config.get("zero_optimization") or {}
+    if int(zero.get("stage", 0) or 0) > 1:
+        return False
+    if any(zero.get(k) for k in ("offload_optimizer", "offload_param")):
+        return False
+    ep = ds_config.get("expert_parallel") or {}
+    return int(ep.get("autoep_size", 1) or 1) <= 1
+
+
+def _without_unused_grad_norm(optimizer) -> None:
+    """DeepSpeed's ZeRO-1/2 step computes the gradient norm of every optimizer group, with one
+    all-reduce and one host read each, and multiplies the gradients by one over the loss scale,
+    whether or not anything clips or scales. Both are used only by clipping and loss scaling,
+    so without either (bf16, no clipping) they are skipped. engine.get_global_grad_norm() then
+    reports 0."""
+    if type(optimizer).__name__ != "DeepSpeedZeroOptimizer":  # the ZeRO-1/2 optimizer
+        return
+    clip = float(getattr(optimizer, "clip_grad", 0.0) or 0.0)
+    scaler = getattr(optimizer, "loss_scaler", None)
+    if clip > 0 or getattr(scaler, "dynamic", False) or float(optimizer.loss_scale) != 1.0:
+        return
+    optimizer.scaled_global_norm = lambda norm_type=2: torch.zeros(())
+    optimizer.unscale_and_clip_grads = lambda grad_groups_flat, total_norm: None
 
 
 def _free_bf16_grads_after_accumulating(optimizer) -> None:
@@ -477,9 +520,20 @@ class DeepSpeedStageAdapter:
         stage_module._rdsp_logit_shards = bool(getattr(loss_fn, "takes_vocab_shards", False))
         self.engine = (engine_factory or _deepspeed_engine_factory)(stage_module, ds_config)
         self.device = next(self.engine.module.parameters()).device
+        _without_division_by_one(self.engine)
+        _without_unused_grad_norm(getattr(self.engine, "optimizer", None))
         _free_bf16_grads_after_accumulating(getattr(self.engine, "optimizer", None))
         self._install_tp_grad_allreduce()
         self._install_folded_moe_grad_average()
+        self._accumulation = GradAccumulation()
+        fused = os.environ.get("RDSP_FUSED_GRAD_ADD", "1") != "0" and _plain_stage_gradients(
+            ds_config
+        )
+        if fused:
+            fuse_linear_grads(self.engine.module, self._accumulation)
+        if os.environ.get("RDSP_SHARE_TP_ALLREDUCE", "1") != "0":
+            # an unfused run keeps autograd's accumulation here too
+            share_input_grad_reductions(self.engine.module, self._accumulation if fused else None)
         self._rng_at_generation_start = None
         self._acts = {}  # mb -> (input_leaf_or_None, output)
         self._losses = {}  # mb -> graph loss (terminal only)
@@ -605,8 +659,10 @@ class DeepSpeedStageAdapter:
         # ZeRO-1/2 otherwise treat every backward as one and overwrite (not add)
         # the reduced gradient, keeping only the last microbatch's
         set_boundary = getattr(self.engine, "set_gradient_accumulation_boundary", None)
+        last = self._backwards == self.n_mb - 1
         if set_boundary is not None:
-            set_boundary(self._backwards == self.n_mb - 1)
+            set_boundary(last)
+        self._accumulation.fuse = not last
         if self.is_last:
             loss = self._losses.pop(mb)
             self.engine.backward(loss / self.n_mb)  # summed grads = full-step mean

@@ -47,12 +47,12 @@ README = {
 # rdsp's throughput over MegatronMIMO's: (rdsp's logs, MIMO's logs)
 MIMO = {
     "9B on 16 GPUs": (
-        ["logs-rp/rep1/screen/9B/rdsp/r9b-mimo-v8-l1d8.log"],
-        ["logs-rp/rep1/screen/9B/mimo/m9b-v8-replay.log"],
+        [f"logs-fy/rep{i}/screen/9B/rdsp/r9b-fix.log" for i in (8, 9, 10)],
+        [f"logs-fy/rep{i}/screen/9B/mimo/m9b-replay-pin.log" for i in (1, 10)],
     ),
     "27B on 9 GPUs": (
-        ["logs-mimo27-1/screen/27B/rdsp/r27b-mimo-rows1.log"],
-        ["logs/screen/27B/mimo/m27b-v1-l42-mbs1.log"],
+        [f"logs-fy/rep{i}/screen/27B/rdsp/r27b-c33-rc1s2rc0.log" for i in (6, 10, 11)],
+        [f"logs-fy/rep{i}/screen/27B/mimo/m27b-replay-mbs2-pin.log" for i in (1, 10)],
     ),
 }
 
