@@ -28,7 +28,7 @@ How it decides the parallelism you don't set:
 - Blocks recompute in backward when the training state leaves little room for activations.
 - The cuts between stages balance the stages' parameter counts. With `--tune`, rdsp first times every stage for a few steps at learning rate 0 and re-cuts by the times within each GPU's memory. A vision-language model's vision encoder then also gets a stage of its own, with as many GPUs as the timing calls for.
 
-On the CPU (`--cpu`), each device is a process (2 by default, `--devices` for more); they share the machine's memory, and a stage takes no tensor parallelism.
+On the CPU (`--cpu`), each device is a worker process (2 by default, `--devices` for more). The processes share the machine's memory, so each gets half of it divided by their number, and its cores, so each runs on the cores divided by their number. Stages take no tensor parallelism there, and the command says `procs=` where a GPU run says `gpus=`.
 
 | Flag | Meaning |
 |---|---|

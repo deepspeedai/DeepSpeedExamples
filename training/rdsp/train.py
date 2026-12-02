@@ -26,6 +26,7 @@ from ray_deepspeed_pipeline.config import StageOverride
 
 _STAGE_KEYS = {
     "gpus": "num_gpus",
+    "procs": "num_gpus",  # the same on a CPU run: the stage's processes
     "zero": "zero_stage",
     "tp": "tp",
     "sp": "sp",
@@ -35,8 +36,8 @@ _STAGE_KEYS = {
 
 
 def parse_stage(spec: str) -> StageOverride:
-    """'1:gpus=2,tp=2' -> StageOverride(stage=1, num_gpus=2, tp=2). Keys: gpus,
-    zero, tp, sp, ep, fold, recompute, offload, compile, compile_vision,
+    """'1:gpus=2,tp=2' -> StageOverride(stage=1, num_gpus=2, tp=2). Keys: gpus (procs on a CPU
+    run), zero, tp, sp, ep, fold, recompute, offload, compile, compile_vision,
     recompute_blocks."""
     index, _, fields = spec.partition(":")
     kwargs = {"stage": int(index)}

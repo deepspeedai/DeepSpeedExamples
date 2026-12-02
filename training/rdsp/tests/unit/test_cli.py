@@ -60,7 +60,7 @@ def test_cpu_processes_share_the_machines_memory():
 
 def test_every_copy_gets_one_row_and_every_stage_two_microbatches():
     par = cli.choose_parallelism([8], 7e9, 80, pp=4)
-    flags = cli.layout_flags(par, batch=4, zero=1)
+    flags = cli.layout_flags(par, batch=4, cpu=False)
     assert flag(flags, "--rows") == "2" and flag(flags, "--microbatches") == "8"
 
 
@@ -104,12 +104,15 @@ def test_tune_times_the_stages_first(monkeypatch, vision, cuts):
     parser_of("train_vl.py" if vision else "train.py").parse_args(command[2:])
 
 
-def test_a_cpu_run_uses_fp32_and_its_own_ray(monkeypatch):
+def test_a_cpu_run_uses_fp32_its_own_ray_and_a_share_of_the_cores(monkeypatch):
     monkeypatch.setattr(cli, "model_info", lambda model: (False, True, 0.6e9))
+    monkeypatch.setattr(cli.os, "cpu_count", lambda: 10)
+    monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
     command, env, _ = cli.plan(args(cpu=True), [2], 24.0)
-    assert env == {"RAY_ADDRESS": "local", "DS_ACCELERATOR": "cpu"}
+    assert env == {"RAY_ADDRESS": "local", "DS_ACCELERATOR": "cpu", "OMP_NUM_THREADS": "5"}
     parsed = parser_of("train.py").parse_args(command[2:])
     assert parsed.dtype == "fp32" and parsed.data == "synthetic"
+    assert "procs=1" in flag(command, "--stage") and "gpus" not in " ".join(command)
 
 
 def test_a_cpu_run_refuses_a_vision_model(monkeypatch):

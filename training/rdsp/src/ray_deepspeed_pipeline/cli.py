@@ -65,11 +65,13 @@ def choose_parallelism(
     if tp < 1 or node % tp:
         raise SystemExit(f"-tp {tp} must divide the {node} devices of a node")
     fixed, split = state_bytes
+    # half a device's memory; CPU processes split half the machine's
     budget = MEMORY_SHARE * device_gib / (total if shared_memory else 1)
 
     def gib(p, d):
         return params * (fixed + split / d) / (p * tp) / 2**30 if params else None
 
+    unit = "process" if shared_memory else "device"
     if pp is not None or dp is not None:
         pp = pp or total // (tp * dp)
         dp = dp or total // (tp * pp)
@@ -88,19 +90,21 @@ def choose_parallelism(
             why = "model size unknown: one stage per node"
             pp, dp = len(devices_per_node), node // tp
         elif fitting:
-            why = f"the fewest stages that fit {budget:.0f} GiB a device"
+            why = f"the fewest stages that fit {budget:.0f} GiB a {unit}"
         else:
-            why = f"does not fit {budget:.0f} GiB a device even at {pp} stages: add devices"
+            why = f"does not fit {budget:.0f} GiB a {unit} even at {pp} stages: add devices"
     state = gib(pp, dp)
     recompute = state is not None and state > 0.6 * budget  # little room left for activations
     return Parallelism(pp, tp, dp, recompute, state, why)
 
 
-def layout_flags(par: Parallelism, batch: int, zero: int, cuts: str = "balanced") -> list[str]:
+def layout_flags(par: Parallelism, batch: int, cpu: bool, cuts: str = "balanced") -> list[str]:
     """train_vl.py / train.py flags: equal stages, one row per data-parallel copy per
-    microbatch, at least two microbatches per stage so the pipeline fills."""
+    microbatch, at least two microbatches per stage so the pipeline fills. A stage's GPUs (on
+    the CPU, its processes) are its copies times tp; GPU stages split the optimizer (ZeRO-1)."""
     flags = ["--stages", str(par.pp), "--cuts", cuts]
-    keys = f"gpus={par.tp * par.dp},tp={par.tp},zero={zero}" + (",recompute=1" * par.recompute)
+    keys = f"{'procs' if cpu else 'gpus'}={par.tp * par.dp}"
+    keys += f",tp={par.tp}" * (par.tp > 1) + ",zero=1" * (not cpu) + ",recompute=1" * par.recompute
     for s in range(par.pp):
         flags += ["--stage", f"{s}:{keys}"]
     microbatches = max(batch // par.dp, 2 * par.pp)
@@ -286,12 +290,17 @@ def plan(args, devices_per_node: list[int], device_gib: float) -> tuple[list[str
     # --tune: time the stages first and re-cut by the times; a vision-language model's
     # vision encoder also gets a stage of its own, sized by them (train_vl.py --cuts auto)
     cuts = ("auto" if vision else "measured") if args.tune and par.pp > 1 else "balanced"
-    command += layout_flags(par, batch, zero=0 if args.cpu else 1, cuts=cuts)
+    command += layout_flags(par, batch, cpu=args.cpu, cuts=cuts)
     if vision and tied and par.pp > 1:
         command.append("--untie-embeddings")  # the tied pair would land on two stages
-    env = {"RAY_ADDRESS": "local", "DS_ACCELERATOR": "cpu"} if args.cpu else {}
+    env = {}
+    if args.cpu:  # a private Ray on DeepSpeed's CPU backend; each process gets its share of the
+        # cores (Ray otherwise gives an actor one thread)
+        threads = os.environ.get("OMP_NUM_THREADS") or max(1, (os.cpu_count() or 1) // devices)
+        env = {"RAY_ADDRESS": "local", "DS_ACCELERATOR": "cpu", "OMP_NUM_THREADS": str(threads)}
     size = f"{params / 1e9:.2f}B parameters" if params else "size unknown"
-    state = f", about {par.gib:.1f} GiB of training state a device" if par.gib else ""
+    unit = "process" if args.cpu else "GPU"
+    state = f", about {par.gib:.1f} GiB of training state a {unit}" if par.gib else ""
     tuning = {
         "auto": "\nTuning: time equal stages, give the vision encoder a stage sized by the times, "
         "re-cut the decoder",
@@ -326,7 +335,11 @@ def train(args) -> int:
         args.cpu = True
     if args.cpu:
         gpus = [args.devices or CPU_WORKERS]
-        where, device_gib = f"{gpus[0]} CPU processes on this machine", system_gib()
+        device_gib = system_gib()
+        where = (
+            f"{gpus[0]} worker processes on this machine's CPU "
+            f"({os.cpu_count()} cores and {device_gib:.0f} GiB of memory, shared)"
+        )
     elif args.devices:
         if args.devices > sum(gpus):
             raise SystemExit(f"--devices {args.devices}: only {sum(gpus)} GPUs found")
@@ -336,7 +349,7 @@ def train(args) -> int:
         args.model = ask("Model (a Hugging Face id)", "HuggingFaceTB/SmolLM2-135M")
     device_gib = local_gpus()[1] or device_gib or 80.0 if not args.cpu else device_gib
     command, env, summary = plan(args, gpus, device_gib)
-    print(f"Devices: {where}, {device_gib:.0f} GiB {'in all' if args.cpu else 'each'}")
+    print(f"Devices: {where}" + ("" if args.cpu else f", {device_gib:.0f} GiB each"))
     print(f"{summary}\n\n{show(command, env)}\n", flush=True)
     if args.dry_run:
         return 0
