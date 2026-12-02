@@ -1,30 +1,16 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
 # DeepSpeed Team
-# rdsp vs Megatron (MegatronMIMO and Megatron-Bridge) on one 8-GPU node,
-# Qwen3.5 on CORD-v2. Run on the node after bench/setup_node.sh:
+# Megatron-Bridge and MegatronMIMO in the NeMo container, on the Qwen3.5 checkpoints and CORD-v2.
+# bench/matrix16 calls it for the two-node runs; by hand:
 #
-#   MODEL=Qwen3.5-2B runs.sh convert             # HF -> Megatron checkpoints
-#   MODEL=Qwen3.5-2B runs.sh export              # Bridge's samples, replayed by rdsp
-#   MODEL=Qwen3.5-2B runs.sh noncoloc-mimo  | noncoloc-rdsp   # vision 1 GPU + language TP2xDP2
-#   MODEL=Qwen3.5-2B runs.sh shared-megatron | shared-rdsp    # TP2xPP2xDP2
-#   MODEL=Qwen3.5-4B runs.sh tp4pp2-megatron | tp4pp2-rdsp    # TP4xPP2xDP1
-#   MODEL=Qwen3.5-4B runs.sh coloc-rdsp      # rdsp only: colocated vision
-#   python summarize.py ~/runs                   # the results table
-#
-# Case names are the same for both models: set LOGS=~/runs-4b for the 4B runs.
+#   MODEL=Qwen3.5-9B runs.sh convert      # HF -> Megatron-Bridge and MegatronMIMO checkpoints
+#   MODEL=Qwen3.5-9B runs.sh export       # Bridge's samples, which rdsp and TorchTitan replay
+#   runs.sh custom-megatron | mimo-layout | convert-mimo   # see each case below
 #
 # GBS: rows per step (default 64; the two-node runs use 128). EXPORT_NAME: the export's folder in
-# ~/mimo (default cord_steps-$MODEL).
-# Settings held equal: seq 2048, 64 rows per step, one row per GPU per
-# microbatch, AdamW lr 1e-5 constant, betas 0.9/0.95, eps 1e-8, no weight
-# decay, no clipping, no warm-up, bf16 with fp32 gradients and optimizer
-# state split over data parallel, no recompute, 50 steps. Megatron's
-# defaults that differ are overridden here (clipping, warm-up, cosine decay,
-# the MTP head, the shuffling sampler). Loss: the Bridge runs train on the
-# token mean (calculate_per_token_loss); MegatronMIMO trains on per-
-# microbatch means and the rdsp run against it does the same. rdsp runs the
-# recipes in ../../recipes with DATA=exported:<Bridge's samples>.
+# ~/mimo (default cord_steps-$MODEL). Megatron's defaults that differ from rdsp's settings are
+# overridden here (clipping, warm-up, cosine decay, the MTP head, the shuffling sampler).
 set -euo pipefail
 MODEL=${MODEL:-Qwen3.5-2B}
 export STEPS=${STEPS:-50}
@@ -143,16 +129,6 @@ mimo() {  # mimo <log name> <GPUs> <global microbatch> <language layout> <images
     --run-name $1 --component language=$4 --component images=$5" 2>&1 | tee "$LOGS/$1.log"
 }
 
-rdsp() {  # rdsp <log name> <recipe> [train_vl flags]
-  local name=$1 recipe=$RDSP/recipes/$2; shift 2
-  [ -f "$recipe" ] || { echo "no recipe $recipe for $MODEL" >&2; exit 1; }
-  (unset LD_LIBRARY_PATH && . "$HOME/venv/bin/activate" && . "$HOME/cuda_env.sh" && \
-   DS_BUILD_OPS=0 HF_HOME=$HOME/hf PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
-   DATA=exported:$WORK/cord_steps-$MODEL $(nsys_prefix "$WORK/nsys/$name") \
-   bash "$recipe" --steps "$STEPS" "$@" ${RDSP_EXTRA:-}) \
-    2>&1 | tee "$LOGS/$name.log"
-}
-
 case "${1:-}" in
   convert)
     container "python scripts/conversion/setup_conversion.py import --hf-model Qwen/$MODEL \
@@ -166,20 +142,8 @@ case "${1:-}" in
       --steps $STEPS --recipe $RECIPE $STD_DATA dataset.pad_to_max_length=true" \
       2>&1 | tee "$LOGS/export.log" ;;
   # MegatronMIMO's microbatch is global over language DP: 1 row per language rank
-  noncoloc-mimo)     # language TP2 x DP2 on ranks 0-3, images on rank 4
-    mimo noncoloc-mimo 5 2 tp=2,pp=1,dp=2,rank_offset=0 tp=1,pp=1,dp=1,rank_offset=4 ;;
-  noncoloc-rdsp)
-    rdsp noncoloc-rdsp "qwen35-$SIZE-vision1-tp2dp2.sh" ;;
   mimo-layout)       # any grid: MIMO_NAME MIMO_GPUS MIMO_MBS MIMO_LANGUAGE MIMO_IMAGES from the caller
     mimo "${MIMO_NAME:?}" "${MIMO_GPUS:?}" "${MIMO_MBS:?}" "${MIMO_LANGUAGE:?}" "${MIMO_IMAGES:?}" ;;
-  shared-megatron)
-    megatron shared-megatron 2 2 ;;
-  shared-rdsp)
-    rdsp shared-rdsp "qwen35-$SIZE-tp2pp2dp2.sh" ;;
-  tp4pp2-megatron)
-    megatron tp4pp2-megatron 4 2 ;;
-  tp1pp8-megatron)    # TP1 x PP8: one GPU per pipeline stage
-    megatron tp1pp8-megatron 1 8 ;;
   convert-mimo)       # only the MegatronMIMO checkpoint: language on GPUs 0..CONVERT_TP-1 (TP
     # CONVERT_TP, default 1; the 27B needs 4: on one GPU its conversion runs out of memory), images
     # on the next GPU. Training reshards it on load.
@@ -191,9 +155,5 @@ case "${1:-}" in
   custom-megatron)    # any TP x PP (DP from the GPU count), log $LOGS/<CUSTOM_NAME>.log; experts,
     # layout and the rest come with MEGATRON_EXTRA
     megatron "${CUSTOM_NAME:?}" "${CUSTOM_TP:?}" "${CUSTOM_PP:?}" ;;
-  tp4pp2-rdsp)
-    rdsp tp4pp2-rdsp "qwen35-$SIZE-tp4pp2dp1.sh" ;;
-  coloc-rdsp)        # rdsp only: vision encoder on every GPU, language TP2 x PP2 x DP2
-    rdsp coloc-rdsp "qwen35-$SIZE-coloc-tp2pp2dp2.sh" ;;
   *) sed -n 2,15p "$0"; exit 1 ;;
 esac

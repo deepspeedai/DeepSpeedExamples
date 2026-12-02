@@ -1,17 +1,10 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 # DeepSpeed Team
-# Qwen3.5-4B, vision encoder alone on 1 GPU, language model TP2 x DP2 on 4.
-# MegatronMIMO's non-colocated layout.
-#
-# GPUs:     5, 80 GB class (does not fit 32 GB GPUs without recompute)
-# Measured: 7.89 s per step, 64 rows of up to 2048 tokens, 8x H100
-#           (NVLink), DATA=exported:<dir> (MegatronMIMO: 7.99 s)
-#
-# DATA: cord-v2 (default; downloads CORD-v2, images scaled to --max-pixels)
-# or exported:<dir> from bench/common/runs.sh export (the benchmark's samples).
-# Both pad each microbatch to its longest row.
-# Extra arguments are passed to train_vl.py and override the flags below.
+# Qwen3.5-4B: the vision encoder alone on 1 GPU, the language model TP2 x DP2 on 4.
+# 5 GPUs of 80 GB. About 7.9 s a step on H100 with exported data.
+# DATA: cord-v2 (default) or exported:<dir> (bench/common/runs.sh export).
+# Extra arguments override the flags below.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 exec python "$ROOT/train_vl.py" \

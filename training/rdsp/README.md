@@ -18,17 +18,15 @@ Qwen3.5 vision-language models on H100 GPUs, trained on CORD-v2. Median time per
 
 That is 1.47× Megatron-Bridge's throughput and 1.65× TorchTitan's on the 35B, 1.16× and 1.16× on the 27B, and 1.02× and 1.56× on the 9B, where 1.02× is a tie. Against MegatronMIMO on MIMO's own layouts, rdsp's throughput is 1.04× on the 9B (16 GPUs) and 1.05× on the 27B (9 GPUs, two rows per microbatch). MIMO cannot train the 35B.
 
-rdsp's 35B and 27B numbers, and its MIMO comparisons, are three runs averaged (MIMO's are two); every other number is one run. Layouts and caveats: [docs/BENCHMARK_RESULTS.md](docs/BENCHMARK_RESULTS.md). Settings and commands: [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md#reproducing-the-blogs-results).
+rdsp's 35B and 27B numbers, and its MIMO comparisons, are three runs averaged (MIMO's are two); every other number is one run. Layouts and caveats: [docs/BENCHMARK_RESULTS.md](docs/BENCHMARK_RESULTS.md). Settings and commands: [bench/README.md](bench/README.md).
 
 ## Install
 
-Linux, CUDA GPUs, Python 3.12. On a fresh node:
+Linux with CUDA GPUs, Python 3.12, from this folder:
 
 ```bash
-bash bench/setup_node.sh
+pip install -e ".[gpu,train]"
 ```
-
-This builds `~/venv` with torch, DeepSpeed at the commit every result was measured with, and rdsp. Versions and a manual install: [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md#install).
 
 ## Quickstart
 
@@ -41,25 +39,25 @@ This builds `~/venv` with torch, DeepSpeed at the commit every result was measur
 ## Python API
 
 ```python
-import ray, ray_deepspeed_pipeline as rdsp
-
-def count_tokens(labels):            # tokens the loss is computed on
-    return int((labels[:, 1:] != -100).sum())
+import ray
+import ray_deepspeed_pipeline as rdsp
 
 ray.init()
 engine, _, _, _ = rdsp.initialize(
-    model=model,                    # HF model, built under accelerate.init_empty_weights()
+    model=model,                       # HF model built under accelerate.init_empty_weights()
     weights="/path/to/hf/checkpoint",  # each stage loads only its own tensors
-    config=ds_config,               # DeepSpeed config dict
-    loss_fn=rdsp.TokenMeanLoss(rdsp.next_token_loss_sum, count_tokens),  # mean over the step's tokens
+    config=ds_config,                  # an ordinary DeepSpeed config
+    loss_fn=rdsp.TokenMeanLoss(),      # next-token loss, averaged over the step's tokens
     pipeline_config=rdsp.PipelineConfig(
         stages=2,
-        partition=rdsp.BalancedTransformerBlocks(vision_token_ratio=ratio),
-        stage_overrides=(rdsp.StageOverride(stage=0, num_gpus=4, tp=2, zero_stage=1),
-                         rdsp.StageOverride(stage=1, num_gpus=4, tp=2, zero_stage=1)),
+        partition=rdsp.BalancedTransformerBlocks(),
+        stage_overrides=(
+            rdsp.StageOverride(stage=0, num_gpus=4, tp=2),
+            rdsp.StageOverride(stage=1, num_gpus=4, tp=2),
+        ),
     ),
 )
-loss = engine.train_batch(data_iter)   # consumes exactly M (inputs, labels) entries
+loss = engine.train_batch(data_iter)   # one optimizer step
 engine.save_checkpoint("ckpt/", tag="step100")
 ```
 

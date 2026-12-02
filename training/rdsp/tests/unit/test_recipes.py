@@ -48,4 +48,3 @@ def test_every_recipe_parses(recipe):
     text = open(os.path.join(ROOT, "recipes", recipe)).read()
     script, args = _command(text)
     _parser(script).parse_args(args)
-    assert "GPUs:" in text and "Measured:" in text

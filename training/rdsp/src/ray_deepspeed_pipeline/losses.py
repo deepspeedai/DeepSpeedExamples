@@ -14,22 +14,31 @@ does.
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from ray_deepspeed_pipeline.vocab_parallel import next_token_loss_sum
+
+
+def next_token_count(labels, ignore_index: int = -100) -> int:
+    """Tokens next_token_loss_sum counts: every label after the first that is
+    not ignore_index."""
+    return int((labels[:, 1:] != ignore_index).sum())
+
 
 @dataclass(frozen=True)
 class TokenMeanLoss:
     """loss_fn whose step loss is (summed token loss over all microbatches
     and ranks) / (their token count). sum_fn(outputs, labels): the summed
-    per-token loss of one rank's rows; count_fn(labels): how many tokens it
-    sums. The driver counts the step's tokens from the labels before the
-    step, so every backward already carries the final weight.
+    per-token loss of one rank's rows (default: next-token cross entropy);
+    count_fn(labels): how many tokens it sums. The driver counts the step's
+    tokens from the labels before the step, so every backward already
+    carries the final weight.
 
     per_microbatch: train instead on each rank's microbatch's own token mean,
     averaged over microbatches and ranks (Megatron's default, without
     calculate_per_token_loss), while still reporting the step's token mean,
     as Megatron logs it."""
 
-    sum_fn: Callable
-    count_fn: Callable
+    sum_fn: Callable = next_token_loss_sum
+    count_fn: Callable = next_token_count
     per_microbatch: bool = False
 
     def __call__(self, outputs, labels):

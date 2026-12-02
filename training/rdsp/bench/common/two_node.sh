@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # DeepSpeed Team
-# Sourced by the two-node scripts on node 1 (bench/qwen35_35b/*.sh, bench/mimo/rdsp_27b.sh), after
+# Sourced by the two-node scripts on node 1 (bench/matrix16, bench/qwen35_35b), after
 # bench/qwen35_35b/prep.sh: Qwen3.5-35B-A3B on two p5.48xlarge (16 H100, EFA), the settings every
 # run shares. Bridge and TorchTitan start on both nodes through bench/cluster/both.sh; rdsp's
 # driver runs here, its actors on the Ray cluster bench/cluster/ray_cluster.sh runs over both nodes.
@@ -27,7 +27,7 @@ dataset.pad_to_max_length=true dist.distributed_timeout_minutes=60"
 # Megatron refuses sequence parallelism (the recipe's, for its TP2) without tensor parallelism
 MEG_TP1="model.sequence_parallel=false"
 MEG_RC="model.recompute_granularity=full model.recompute_method=uniform model.recompute_num_layers=1"
-# rdsp: the 27B runs' flags (bench/qwen35_27b/rdsp_pp8.sh) with the 2-byte
+# rdsp: the shared flags, with the 2-byte remainder
 # master. MOE_EXPERTS=hf (default): Hugging Face's grouped matmuls for the experts. liger: Liger's
 # fused kernel, whose first step spends minutes compiling, long enough to hit NCCL's timeout.
 RDSP_COMMON="--seq ${SEQ:-2048} --pad-multiple 0 --lr 1e-5 --betas 0.9,0.95 --eps 1e-8 --weight-decay 0.0 \

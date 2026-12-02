@@ -1,6 +1,6 @@
 # The 16-GPU runs
 
-Qwen3.5-9B, 27B and 35B-A3B on rdsp, Megatron-Bridge, TorchTitan and MegatronMIMO, on the same two p5.48xlarge nodes (16 H100). These runs produced the headline numbers in the [README](../../README.md). Results: [docs/BENCHMARK_RESULTS.md](../../docs/BENCHMARK_RESULTS.md#qwen35-9b-to-35b-a3b-on-h100). Settings and commands: [docs/GETTING_STARTED.md](../../docs/GETTING_STARTED.md#reproducing-the-blogs-results).
+Qwen3.5-9B, 27B and 35B-A3B on rdsp, Megatron-Bridge, TorchTitan and MegatronMIMO, on the same two p5.48xlarge nodes (16 H100). These runs produced the headline numbers in the [README](../../README.md). Results: [docs/BENCHMARK_RESULTS.md](../../docs/BENCHMARK_RESULTS.md#qwen35-9b-to-35b-a3b-on-h100). Settings and commands: [bench/README.md](../README.md).
 
 ## What was run
 
@@ -10,7 +10,6 @@ Every published number from these runs comes from 15-step screening runs, timed 
 - **Repeats.** rdsp's 35B-A3B and 27B rows, except the FP32 one, ran three times, each into its own log folder (`M16_LOGS`). The reported step time is the mean of the three medians. The MegatronMIMO comparison rows average three rdsp runs and two MIMO runs.
 - **Outside the search.** `extra.tsv` holds the runs the docs report that are not in `configs.tsv`: rdsp on another system's layout or at FP32, and Bridge and MIMO on images prepared before step 1.
 
-`run.sh` and `table.py` also support a 50-step `final` stage. No published number uses it.
 
 ## Files
 

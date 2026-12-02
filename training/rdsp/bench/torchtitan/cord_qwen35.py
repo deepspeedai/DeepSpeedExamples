@@ -26,10 +26,7 @@ Run from a TorchTitan checkout (read at 3c36a77; no change to it), on 8 GPUs:
     PYTHONPATH=<this directory> EXPORTED=<dir of step_*.pt> HF_ASSETS=<HF snapshot of
     Qwen/Qwen3.5-27B> MODULE=cord_qwen35 CONFIG=qwen35_27b_cord_tp4pp2 ./run_train.sh
 
-STEPS (default 50). CONFIG=qwen35_27b_cord_tp4pp2_rc: the same with full recompute.
-CONFIG=qwen35_27b_cord_tp4dp2 (no pipeline: TP4 x FSDP over 2) and qwen35_27b_cord_tp4dp2_rc;
-qwen35_27b_cord_tp2pp2dp2 (TP2 x PP2 x FSDP 2) and qwen35_27b_cord_tp2pp4 (TP2 x PP4), each also
-_rc.
+STEPS (default 50). The two-node configs below are what bench/matrix16 runs.
 """
 
 import os
@@ -117,34 +114,6 @@ def qwen35_27b_cord_tp4pp2_rc() -> Trainer.Config:
     return config
 
 
-def qwen35_27b_cord_tp4dp2() -> Trainer.Config:
-    """No pipeline: TP4 x data parallel 2 on 8 GPUs, the layout Bridge and rdsp run
-    as TP4 x DP2. TorchTitan's data parallelism is FSDP (dp_shard 2): weights,
-    gradients and Adam are split over the two copies, where Bridge's distributed
-    optimizer and DeepSpeed's ZeRO-1 split only the optimizer state. 32 microbatches
-    of 2 rows (one per copy) per step, the same rows as Bridge's; everything else as
-    qwen35_27b_cord_tp4pp2."""
-    config = qwen35_27b_cord_tp4pp2()
-    parallelism = ParallelismConfig(
-        data_parallel_shard_degree=2,
-        tensor_parallel_degree=4,
-        enable_sequence_parallel=True,
-    )
-    config.parallelism = parallelism
-    config.model = build_model_config("27B", seq_len=SEQ, parallelism=parallelism)
-    config.dataloader = exported_dataloader(os.environ["EXPORTED"], data_parallel=2)
-    # 64 rows of 2048 tokens a step: 32 accumulation steps of one row per copy
-    config.training.num_tokens_per_train_step = ROWS_PER_STEP * SEQ
-    return config
-
-
-def qwen35_27b_cord_tp4dp2_rc() -> Trainer.Config:
-    """qwen35_27b_cord_tp4dp2 with every block recomputed (FullAC)."""
-    config = qwen35_27b_cord_tp4dp2()
-    config.activation_checkpoint = FullAC.Config()
-    return config
-
-
 def _with_layout(
     config: Trainer.Config, parallelism: ParallelismConfig, data_parallel: int, flavor: str = "27B"
 ) -> Trainer.Config:
@@ -166,66 +135,6 @@ def _with_layout(
     # Megatron-Bridge runs without its NaN checks)
     config.comm = CommConfig(trace_buf_size=0)
     config.debug = DebugConfig(enable_structured_logging=False)
-    return config
-
-
-def qwen35_27b_cord_tp2pp2dp2() -> Trainer.Config:
-    """TP2 x PP2 x data parallel 2 (FSDP over the 2 copies), as Bridge and rdsp ran this
-    layout: 32 pipeline microbatches of one row per copy, the vision encoder on stage 0,
-    layers 32 | 32 (TorchTitan's default split). No recompute: a fit check."""
-    return _with_layout(
-        qwen35_27b_cord_tp4pp2(),
-        ParallelismConfig(
-            data_parallel_shard_degree=2,
-            tensor_parallel_degree=2,
-            enable_sequence_parallel=True,
-            pipeline_parallel_degree=2,
-            pipeline_parallel_schedule="1F1B",
-            num_pp_microbatches=ROWS_PER_STEP // 2,
-        ),
-        data_parallel=2,
-    )
-
-
-def qwen35_27b_cord_tp2pp4() -> Trainer.Config:
-    """TP2 x PP4, no data parallelism, as Bridge and rdsp ran this layout: 64 pipeline
-    microbatches of one row, the vision encoder on stage 0, layers 16 | 17 | 16 | 15
-    (TorchTitan's default split: the embedding and the output layer each count as one
-    layer). No recompute: a fit check."""
-    return _with_layout(
-        qwen35_27b_cord_tp4pp2(),
-        ParallelismConfig(
-            data_parallel_shard_degree=1,
-            tensor_parallel_degree=2,
-            enable_sequence_parallel=True,
-            pipeline_parallel_degree=4,
-            pipeline_parallel_schedule="1F1B",
-            num_pp_microbatches=ROWS_PER_STEP,
-        ),
-        data_parallel=1,
-    )
-
-
-def qwen35_27b_cord_fsdp8() -> Trainer.Config:
-    """TorchTitan's own regime: FSDP over all 8 GPUs (dp_shard 8), no tensor or pipeline
-    parallelism. Weights, gradients and Adam are split eight ways, and each layer is
-    gathered whole just before it runs. 8 accumulation steps of one row per GPU per step:
-    64 rows, Bridge's rows dealt to the 8 copies as Megatron deals them. No recompute: a
-    fit check."""
-    return _with_layout(
-        qwen35_27b_cord_tp4pp2(),
-        ParallelismConfig(
-            data_parallel_shard_degree=8,
-            tensor_parallel_degree=1,
-        ),
-        data_parallel=8,
-    )
-
-
-def qwen35_27b_cord_fsdp8_rc() -> Trainer.Config:
-    """qwen35_27b_cord_fsdp8 with every block recomputed (FullAC)."""
-    config = qwen35_27b_cord_fsdp8()
-    config.activation_checkpoint = FullAC.Config()
     return config
 
 
@@ -274,13 +183,6 @@ def qwen35_35b_a3b_cord_fsdp16() -> Trainer.Config:
     )
 
 
-def qwen35_35b_a3b_cord_fsdp16_rc() -> Trainer.Config:
-    """qwen35_35b_a3b_cord_fsdp16 with every block recomputed (FullAC)."""
-    config = qwen35_35b_a3b_cord_fsdp16()
-    config.activation_checkpoint = FullAC.Config()
-    return config
-
-
 def qwen35_35b_a3b_cord_fsdp16_ep8() -> Trainer.Config:
     """qwen35_35b_a3b_cord_fsdp16 with expert parallelism 8: each node's 8 GPUs split the
     256 experts (32 each) and send tokens to them with all-to-all inside the node; the expert
@@ -314,22 +216,6 @@ def _bf16_reduce(config: Trainer.Config) -> Trainer.Config:
     theirs (TorchTitan still accumulates the microbatches in fp32). Half the bytes of each
     gradient reduce-scatter."""
     config.training.mixed_precision_reduce = "bfloat16"
-    return config
-
-
-def qwen35_27b_cord_fsdp8_rc_bf16() -> Trainer.Config:
-    """qwen35_27b_cord_fsdp8_rc with gradients reduced in bf16."""
-    return _bf16_reduce(qwen35_27b_cord_fsdp8_rc())
-
-
-def qwen35_27b_cord_fsdp8_ffnrc_bf16() -> Trainer.Config:
-    """qwen35_27b_cord_fsdp8 with only each block's MLP recomputed (RegionAC: every declared
-    region kept except feed_forward.*) and gradients reduced in bf16. Between no recompute
-    (out of memory at 73 GiB) and FullAC."""
-    config = _bf16_reduce(qwen35_27b_cord_fsdp8())
-    config.activation_checkpoint = RegionAC.Config(
-        save_regions=["*"], recompute_regions=["feed_forward.*"]
-    )
     return config
 
 
@@ -399,26 +285,6 @@ def _from_dcp(config: Trainer.Config) -> Trainer.Config:
         initial_load_model_only=True,
     )
     return config
-
-
-def qwen35_27b_cord_pp8_rc() -> Trainer.Config:
-    """TP1 x PP8 on one node, 1F1B, 64 microbatches of one row, at rdsp's measured cut
-    (PP8_CUT_27B), every block recomputed (FullAC), gradients reduced in bf16 (no data
-    parallel here, so no reduce), weights from DCP."""
-    config = _with_layout(
-        qwen35_27b_cord_tp4pp2(),
-        ParallelismConfig(
-            data_parallel_shard_degree=1,
-            tensor_parallel_degree=1,
-            pipeline_parallel_degree=8,
-            pipeline_parallel_schedule="1F1B",
-            num_pp_microbatches=ROWS_PER_STEP,
-            pipeline_parallel_module_fqns_per_model_part=_module_split(PP8_CUT_27B),
-        ),
-        data_parallel=1,
-    )
-    config.activation_checkpoint = FullAC.Config()
-    return _from_dcp(_bf16_reduce(config))
 
 
 def _qwen35_9b_16gpu(shard: int, tp: int, replicate: int = 1, **parallel) -> Trainer.Config:
