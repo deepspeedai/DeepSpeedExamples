@@ -20,8 +20,14 @@ dependencies = [
 # deepspeed is only importable on Linux+CUDA; the stage actors import it
 # lazily, never at package import time.
 gpu = ["deepspeed>=0.19.3"]
-# what train.py, train_vl.py and recipes/ use
-train = ["accelerate", "datasets", "pillow", "liger-kernel>=0.8.4", "flash-linear-attention>=0.5.2"]
+# what train.py, train_vl.py and recipes/ use; the GPU kernels exist for Linux only
+train = [
+    "accelerate",
+    "datasets",
+    "pillow",
+    "liger-kernel>=0.8.4; sys_platform == 'linux'",
+    "flash-linear-attention>=0.5.2; sys_platform == 'linux'",
+]
 dev = ["pytest", "ruff"]
 
 [project.scripts]

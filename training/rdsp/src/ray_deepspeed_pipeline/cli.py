@@ -298,7 +298,11 @@ def train(args) -> int:
         gpus_per_node = [local_gpus()[0]]
         where = f"{gpus_per_node[0]} GPUs on this machine (no Ray cluster: rdsp starts one here)"
     if not sum(gpus_per_node):
-        print("no GPUs found: run rdsp setup on your GPU nodes first", file=sys.stderr)
+        print(
+            "no NVIDIA GPUs here or in a Ray cluster: rdsp trains on Linux nodes with "
+            "NVIDIA GPUs (rdsp setup joins them)",
+            file=sys.stderr,
+        )
         return 1
     gpu_gib = local_gpus()[1] or (node_gpu_gib(found) if found else None) or 80.0
     if args.dataset is None:

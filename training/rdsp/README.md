@@ -28,6 +28,8 @@ Linux with CUDA GPUs and Python 3.12. On every node:
 bash install.sh && source .venv/bin/activate
 ```
 
+On a Mac it installs everything except the Linux-only GPU kernels: enough for the CPU tests and `rdsp train --dry-run`, not for training.
+
 ## Quickstart
 
 ```bash

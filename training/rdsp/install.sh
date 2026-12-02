@@ -8,7 +8,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 VENV=${1:-.venv}
 if command -v uv > /dev/null; then
-  uv venv -p 3.12 "$VENV"
+  uv venv --allow-existing -p 3.12 "$VENV"   # a rerun reuses it
   . "$VENV/bin/activate"
   uv pip install -e ".[gpu,train]"
 else

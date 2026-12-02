@@ -8,7 +8,7 @@ Linux with CUDA GPUs and Python 3.12. On every node:
 bash install.sh && source .venv/bin/activate
 ```
 
-It installs rdsp with DeepSpeed (`gpu`) and what the training scripts use (`train`: Accelerate, Datasets, Liger-Kernel, the Qwen3.5 linear-attention kernels) into `.venv`. By hand: `pip install -e ".[gpu,train]"`.
+It installs rdsp with DeepSpeed (`gpu`) and what the training scripts use (`train`: Accelerate, Datasets, Liger-Kernel, the Qwen3.5 linear-attention kernels) into `.venv`. By hand: `pip install -e ".[gpu,train]"`. On macOS the Liger and linear-attention kernels are left out (they need Linux): the CPU tests and the `rdsp` command work, training needs NVIDIA GPUs.
 
 ## Train with the rdsp command
 
