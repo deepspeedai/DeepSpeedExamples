@@ -28,17 +28,17 @@ Linux with CUDA GPUs and Python 3.12. On every node:
 bash install.sh && source .venv/bin/activate
 ```
 
-On a Mac it installs everything except the Linux-only GPU kernels. There, `rdsp train --cpu` trains a small text model on the CPU to try rdsp out (about 2 s a step for a 135M model); real training needs NVIDIA GPUs.
+On a Mac it installs everything except the Linux-only GPU kernels. There, `rdsp train MODEL --cpu` trains a small text model on the CPU to try rdsp out; real training needs NVIDIA GPUs.
 
 ## Quickstart
 
 ```bash
-rdsp setup                    # first node: starts a Ray cluster and prints the join command
-rdsp setup --join <address>   # every other node
-rdsp train                    # asks for the model and data, picks a layout for every GPU, runs it
+rdsp setup                     # first node: starts a Ray cluster and prints the join command
+rdsp setup --join <address>    # every other node
+rdsp train Qwen/Qwen3.5-9B     # every GPU in the cluster
 ```
 
-Each question has a flag (`rdsp train --model Qwen/Qwen3.5-9B --steps 50`), and anything after `--` goes to the training script. On one machine, skip `rdsp setup`. `recipes/` has fixed layouts for Qwen3.5-2B and 4B on 8 GPUs. More: [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md).
+`rdsp train` decides what you don't set: pipeline stages (`-pp`, the fewest that fit in memory, each inside one node), tensor parallelism (`-tp`, 1) and data-parallel copies of each stage (`-dp`, the remaining GPUs). It prints the layout and the command before it runs. `--tune` times the stages first and re-cuts them by the times; a vision-language model's vision encoder also gets a stage of its own, sized by the timing. Flags after `--` go to the training script. On one machine, skip `rdsp setup`. More: [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md).
 
 ## Python API
 

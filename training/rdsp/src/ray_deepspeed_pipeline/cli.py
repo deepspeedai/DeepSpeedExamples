@@ -3,13 +3,16 @@
 
 """The rdsp command.
 
-    rdsp setup                     start a Ray cluster on this node, or join one (asks which)
-    rdsp setup --head | --join ADDRESS
-    rdsp nodes                     the cluster's nodes and GPUs
-    rdsp train                     asks for the model and data, picks a layout, runs it
-    rdsp train --model Qwen/Qwen3.5-9B [--dataset cord-v2] [--steps 50] [-- train_vl.py flags]
+    rdsp setup [--head | --join ADDRESS]    start a Ray cluster on this node, or join one
+    rdsp nodes                              the cluster's nodes and GPUs
+    rdsp train MODEL [options]              train a Hugging Face model on every GPU
+    rdsp train MODEL --cpu                  the same on this machine's CPU
+    rdsp train MODEL [options] -- FLAGS     FLAGS go to the training script as they are
 
-Every question has a flag, so scripts can run each command without a terminal.
+rdsp train decides the parallelism it is not given. Tensor parallelism (-tp) is 1 unless set.
+Pipeline stages (-pp) are the fewest whose share of the model fits in half a device's memory,
+with each stage inside one node; the remaining devices become data-parallel copies (-dp) of
+every stage. Run without a model on a terminal, it asks for one.
 """
 
 import argparse
@@ -19,102 +22,89 @@ import shutil
 import socket
 import subprocess
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]  # train.py and train_vl.py sit at the repo root
 
-# what every train_vl.py run uses unless the extra flags say otherwise: the benchmarks' settings
-VISION_FLAGS = (
-    "--seq 2048 --pad-multiple 0 --lr 1e-5 --betas 0.9,0.95 --eps 1e-8 --weight-decay 0.0 "
-    "--grad-dtype bf16 --master-dtype remainder --fused-adam --optimizer-group-numel 250000000 "
-    "--loss token-mean --liger --prefetch --sharded-loss --drop-padding-mask"
-).split()
-TEXT_FLAGS = ["--seq", "2048", "--zero", "1"]
-# a CPU run, for trying rdsp out without GPUs: a small text model on two one-process stages
-CPU_MODEL = "HuggingFaceTB/SmolLM2-135M"
-CPU_FLAGS = "--stages 2 --stage 0:gpus=1 --stage 1:gpus=1 --rows 1 --microbatches 4 --seq 128 \
---dtype fp32".split()
-# its own Ray, started by the training script, so DeepSpeed's CPU setting reaches every worker
-CPU_ENV = {"RAY_ADDRESS": "local", "DS_ACCELERATOR": "cpu"}
-
+# training state per parameter, in bytes: what every copy of a stage holds, and what ZeRO-1
+# splits over its copies. GPU: bf16 weights and fp32 gradients, then fp32 master weights and
+# Adam's two moments. CPU: fp32 weights, gradients and moments, no ZeRO.
+GPU_BYTES = (6.0, 12.0)
+CPU_BYTES = (16.0, 0.0)
+MEMORY_SHARE = 0.5  # the rest of a device's memory for activations, buffers and the runtime
+CPU_WORKERS = 2  # processes on a CPU run: more of them share the same cores
 # GPU memory when the driver cannot see a GPU, by Ray's accelerator_type
 GPU_GIB = {"H100": 80, "H200": 141, "A100": 80, "L40S": 48, "L4": 24, "A10G": 24}
 
 
 @dataclass
-class Layout:
-    """A pipeline layout as train_vl.py / train.py flags, and why it was chosen."""
-
-    flags: list[str]
+class Parallelism:
+    pp: int
+    tp: int
+    dp: int
+    recompute: bool
+    gib: float | None  # training state per device
     why: str
-    env: dict = field(default_factory=dict)
 
 
-def _stages(first: int, count: int, gpus: int, extra: str = "") -> list[str]:
-    return [
-        f
-        for s in range(first, first + count)
-        for f in ("--stage", f"{s}:gpus={gpus},tp=1,zero=1{',' + extra if extra else ''}")
-    ]
+def choose_parallelism(
+    devices_per_node: list[int],
+    params: float | None,
+    device_gib: float,
+    *,
+    pp: int | None = None,
+    tp: int = 1,
+    dp: int | None = None,
+    state_bytes: tuple[float, float] = GPU_BYTES,
+    shared_memory: bool = False,
+) -> Parallelism:
+    """pp x tp x dp over every device. shared_memory: the devices share device_gib (CPU
+    processes on one machine) instead of having that much each."""
+    total, node = sum(devices_per_node), min(devices_per_node)
+    if tp < 1 or node % tp:
+        raise SystemExit(f"-tp {tp} must divide the {node} devices of a node")
+    fixed, split = state_bytes
+    budget = MEMORY_SHARE * device_gib / (total if shared_memory else 1)
+
+    def gib(p, d):
+        return params * (fixed + split / d) / (p * tp) / 2**30 if params else None
+
+    if pp is not None or dp is not None:
+        pp = pp or total // (tp * dp)
+        dp = dp or total // (tp * pp)
+        if pp * tp * dp != total:
+            raise SystemExit(
+                f"-pp {pp} x -tp {tp} x -dp {dp} = {pp * tp * dp}, not {total} devices"
+            )
+        why = "as given"
+    else:
+        # a stage of tp x dp devices inside one node; widest first, so the fewest stages
+        copies = [d for d in range(node // tp, 0, -1) if node % (tp * d) == 0]
+        fitting = [d for d in copies if params is None or gib(total // (tp * d), d) <= budget]
+        dp = (fitting or copies[-1:])[0]
+        pp = total // (tp * dp)
+        if params is None:
+            why = "model size unknown: one stage per node"
+            pp, dp = len(devices_per_node), node // tp
+        elif fitting:
+            why = f"the fewest stages that fit {budget:.0f} GiB a device"
+        else:
+            why = f"does not fit {budget:.0f} GiB a device even at {pp} stages: add devices"
+    state = gib(pp, dp)
+    recompute = state is not None and state > 0.6 * budget  # little room left for activations
+    return Parallelism(pp, tp, dp, recompute, state, why)
 
 
-# the layouts behind the published results (docs/BENCHMARK_RESULTS.md), by model and GPU count
-PRESETS = {
-    ("Qwen3.5-35B-A3B", 16): Layout(
-        ["--stages", "7", "--cuts", "0,measured", "--stage", "0:gpus=4,tp=1,zero=1"]
-        + _stages(1, 6, 2, "recompute=1")
-        + ["--rows", "4", "--microbatches", "32", "--moe-experts", "liger"],
-        "the published 35B-A3B layout: vision encoder on 4 GPUs, 6 language stages of 2",
-        {"RDSP_P2P_TIMEOUT_S": "900"},  # Liger compiles its expert kernel on the first step
-    ),
-    ("Qwen3.5-27B", 16): Layout(
-        ["--stages", "8", "--cuts", "0,measured", "--stage", "0:gpus=2,tp=1,zero=1"]
-        + _stages(1, 7, 2, "recompute=1")
-        + ["--rows", "2", "--microbatches", "64"],
-        "the published 27B layout: vision encoder on 2 GPUs, 7 language stages of 2",
-    ),
-    ("Qwen3.5-9B", 16): Layout(
-        ["--stages", "7", "--cuts", "0,measured", "--stage", "0:gpus=4,tp=1,zero=1"]
-        + _stages(1, 6, 2)
-        + ["--rows", "4", "--microbatches", "32"],
-        "the published 9B layout: vision encoder on 4 GPUs, 6 language stages of 2",
-    ),
-}
-
-
-def auto_layout(
-    gpus_per_node: list[int], params: float | None, gpu_gib: float, batch: int | None = None
-) -> Layout:
-    """Equal stages, each inside one node, as few as fit in memory (the fewer the stages, the
-    less time the pipeline spends filling and draining). A stage of w GPUs holds per GPU about
-    4 + 10 / w bytes per parameter of its share of the model: bf16 weights and gradients,
-    the master remainder and Adam's moments split over its w copies (ZeRO-1). Each GPU gets one
-    row per microbatch; batch: rows per step (default 8 per GPU)."""
-    total, node = sum(gpus_per_node), min(gpus_per_node)
-    widths = [w for w in range(node, 0, -1) if node % w == 0 and total // w >= 2]
-    if not widths:  # one GPU: a single stage
-        widths = [1]
-    budget = 0.5 * gpu_gib * 2**30  # the other half for activations, NCCL and the CUDA context
-    width = widths[-1]
-    for w in widths:
-        if params is None or params * (4 * w + 10) / total <= budget:
-            width = w
-            break
-    stages = max(total // width, 1)
-    per_gpu = params * (4 * width + 10) / total / 2**30 if params else None
-    recompute = per_gpu is not None and per_gpu > 0.3 * gpu_gib
-    rows = width
-    microbatches = max((batch or 8 * total) // rows, 2 * stages)
-    flags = ["--stages", str(stages), "--cuts", "balanced"]
-    flags += _stages(0, stages, width, "recompute=1" if recompute else "")
-    flags += ["--rows", str(rows), "--microbatches", str(microbatches)]
-    notes = [f"{params / 1e9:.1f}B parameters, about {per_gpu:.0f} GiB a GPU"] if params else []
-    notes += ["recompute"] * recompute
-    notes += ["may not fit: add GPUs"] * (per_gpu is not None and per_gpu * 2**30 > budget)
-    plural = "s" * (stages > 1), "s" * (width > 1)
-    why = f"{stages} stage{plural[0]} of {width} GPU{plural[1]}"
-    return Layout(flags, why + (f" ({', '.join(notes)})" if notes else " (model size unknown)"))
+def layout_flags(par: Parallelism, batch: int, zero: int, cuts: str = "balanced") -> list[str]:
+    """train_vl.py / train.py flags: equal stages, one row per data-parallel copy per
+    microbatch, at least two microbatches per stage so the pipeline fills."""
+    flags = ["--stages", str(par.pp), "--cuts", cuts]
+    keys = f"gpus={par.tp * par.dp},tp={par.tp},zero={zero}" + (",recompute=1" * par.recompute)
+    for s in range(par.pp):
+        flags += ["--stage", f"{s}:{keys}"]
+    microbatches = max(batch // par.dp, 2 * par.pp)
+    return flags + ["--rows", str(par.dp), "--microbatches", str(microbatches)]
 
 
 # -- environment ---------------------------------------------------------------------------
@@ -129,6 +119,10 @@ def local_gpus() -> tuple[int, float | None]:
     if not torch.cuda.is_available():
         return 0, None
     return torch.cuda.device_count(), torch.cuda.get_device_properties(0).total_memory / 2**30
+
+
+def system_gib() -> float:
+    return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30
 
 
 def check_environment() -> list[tuple[str, bool, str]]:
@@ -208,10 +202,6 @@ def ask(question: str, default: str) -> str:
     return answer or default
 
 
-def confirm(question: str) -> bool:
-    return not interactive() or ask(question, "Y").lower().startswith("y")
-
-
 def show(command: list[str], env: dict) -> str:
     prefix = " ".join(f"{k}={v}" for k, v in env.items())
     return (prefix + " " if prefix else "") + " ".join(shlex.quote(c) for c in command)
@@ -248,7 +238,7 @@ def setup(args) -> int:
     subprocess.run(command, check=True)
     if head:
         print(f"\nOn every other node:\n  rdsp setup --join {node_ip()}:{args.port}")
-    print("Then: rdsp nodes   to check, and   rdsp train   to train.")
+    print("Then: rdsp nodes   to check, and   rdsp train MODEL   to train.")
     return 0
 
 
@@ -267,88 +257,105 @@ def nodes(args) -> int:
     return 0
 
 
-def plan(args, gpus_per_node: list[int], gpu_gib: float) -> tuple[list[str], dict, str]:
-    """(command, environment, why) for rdsp train."""
+def plan(args, devices_per_node: list[int], device_gib: float) -> tuple[list[str], dict, str]:
+    """(command, environment, summary) for rdsp train."""
     vision, tied, params = model_info(args.model)
+    if args.cpu and vision:
+        raise SystemExit("CPU runs train text models; vision-language models need NVIDIA GPUs")
+    par = choose_parallelism(
+        devices_per_node,
+        params,
+        device_gib,
+        pp=args.pipeline_parallel_size,
+        tp=args.tensor_parallel_size,
+        dp=args.data_parallel_size,
+        state_bytes=CPU_BYTES if args.cpu else GPU_BYTES,
+        shared_memory=args.cpu,
+    )
+    devices = sum(devices_per_node)
+    batch = args.batch_size or (2 if args.cpu else 8) * devices
+    seq = args.seq_len or (128 if args.cpu else 2048)
     script = REPO / ("train_vl.py" if vision else "train.py")
     if not script.exists():
         raise SystemExit(f"{script.name} not found: rdsp train runs from a checkout of the repo")
-    extra = list(args.extra)
-    total = sum(gpus_per_node)
-    name = args.model.rsplit("/", 1)[-1]
-    if "--stages" in extra or "--stage" in extra:  # the user's own layout
-        layout = Layout([], "your layout")
-    elif args.batch is None and (name, total) in PRESETS and vision:
-        layout = PRESETS[(name, total)]
-    else:
-        layout = auto_layout(gpus_per_node, params, gpu_gib, args.batch)
-    command = [sys.executable, str(script), "--model", args.model, "--steps", str(args.steps)]
-    if vision:
-        command += ["--dataset", args.dataset] + VISION_FLAGS
-        if tied and "--stages" not in extra and layout.flags[1:2] != ["1"]:
-            command.append("--untie-embeddings")  # a tied pair would land on two stages
-    else:
-        command += ["--data", args.dataset] + TEXT_FLAGS
-    return command + layout.flags + extra, dict(layout.env), layout.why
+    command = [sys.executable, str(script), "--model", args.model]
+    command += ["--dataset" if vision else "--data", args.data or default_data(vision, args.cpu)]
+    command += ["--steps", str(args.steps), "--seq", str(seq), "--lr", str(args.lr)]
+    if not vision:
+        command += ["--dtype", "fp32" if args.cpu else "bf16"]
+    # --tune: time the stages first and re-cut by the times; a vision-language model's
+    # vision encoder also gets a stage of its own, sized by them (train_vl.py --cuts auto)
+    cuts = ("auto" if vision else "measured") if args.tune and par.pp > 1 else "balanced"
+    command += layout_flags(par, batch, zero=0 if args.cpu else 1, cuts=cuts)
+    if vision and tied and par.pp > 1:
+        command.append("--untie-embeddings")  # the tied pair would land on two stages
+    env = {"RAY_ADDRESS": "local", "DS_ACCELERATOR": "cpu"} if args.cpu else {}
+    size = f"{params / 1e9:.2f}B parameters" if params else "size unknown"
+    state = f", about {par.gib:.1f} GiB of training state a device" if par.gib else ""
+    tuning = {
+        "auto": "\nTuning: time equal stages, give the vision encoder a stage sized by the times, "
+        "re-cut the decoder",
+        "measured": "\nTuning: time the stages, then re-cut by the times",
+    }.get(cuts, "\nTuning: one stage, nothing to tune" if args.tune else "")
+    summary = (
+        f"Model: {args.model} ({size}, {'vision-language' if vision else 'text'})\n"
+        f"Parallelism: pp={par.pp} tp={par.tp} dp={par.dp} ({par.why}{state}"
+        f"{', recompute' * par.recompute}){tuning}"
+    )
+    return command + list(args.extra), env, summary
 
 
-def plan_cpu(args) -> tuple[list[str], dict, str]:
-    """(command, environment, why) for rdsp train --cpu."""
-    vision, _, _ = model_info(args.model)
-    if vision:
-        raise SystemExit("CPU runs train text models; vision-language models need NVIDIA GPUs")
-    data = "wikitext" if args.dataset == "cord-v2" else args.dataset
-    command = [sys.executable, str(REPO / "train.py"), "--model", args.model, "--data", data]
-    command += ["--steps", str(args.steps)] + CPU_FLAGS + list(args.extra)
-    return command, dict(CPU_ENV), "2 stages of one CPU process each"
+def default_data(vision: bool, cpu: bool) -> str:
+    return "synthetic" if cpu else ("cord-v2" if vision else "wikitext")
 
 
 def train(args) -> int:
     found = None if args.cpu else cluster_nodes(args.address)
     if found:
-        gpus_per_node = [int(n["Resources"].get("GPU", 0)) for n in found]
-        gpus_per_node = [g for g in gpus_per_node if g > 0]
-        where = f"{sum(gpus_per_node)} GPUs on {len(gpus_per_node)} node(s) of the Ray cluster"
+        gpus = [g for g in (int(n["Resources"].get("GPU", 0)) for n in found) if g > 0]
+        where, device_gib = f"{sum(gpus)} GPUs on {len(gpus)} node(s)", node_gpu_gib(found)
     else:
-        gpus_per_node = [0 if args.cpu else local_gpus()[0]]
-        where = f"{gpus_per_node[0]} GPUs on this machine (no Ray cluster: rdsp starts one here)"
-    cpu = args.cpu or not sum(gpus_per_node)
-    if cpu and not args.cpu:
+        count, device_gib = (0, None) if args.cpu else local_gpus()
+        gpus = [count] if count else []
+        where = f"{count} GPUs on this machine"
+    if not gpus and not args.cpu:
         print("No NVIDIA GPUs here or in a Ray cluster.")
-        if not interactive() or not ask(
-            "Train a small text model on this CPU? (slow) (y/n)", "y"
-        ).startswith("y"):
-            print(
-                "rdsp trains on Linux nodes with NVIDIA GPUs (rdsp setup joins them); "
-                "rdsp train --cpu tries it on this machine's CPU",
-                file=sys.stderr,
-            )
+        if not interactive() or not ask("Train on this machine's CPU? (y/n)", "y").startswith("y"):
+            print("rdsp train MODEL --cpu trains on this machine's CPU", file=sys.stderr)
             return 1
-    if cpu:
-        where = "this machine's CPU"
+        args.cpu = True
+    if args.cpu:
+        gpus = [args.devices or CPU_WORKERS]
+        where, device_gib = f"{gpus[0]} CPU processes on this machine", system_gib()
+    elif args.devices:
+        if args.devices > sum(gpus):
+            raise SystemExit(f"--devices {args.devices}: only {sum(gpus)} GPUs found")
+        gpus = trim(gpus, args.devices)
+        where = f"{args.devices} of {where}"
     if args.model is None:
-        args.model = ask("Model (a Hugging Face id)", CPU_MODEL if cpu else "Qwen/Qwen3.5-2B")
-    if args.dataset is None:
-        data = "synthetic" if cpu else "cord-v2"
-        args.dataset = ask("Data (cord-v2, synthetic, exported:DIR; text: wikitext)", data)
-    if interactive() and args.steps_asked:
-        args.steps = int(ask("Training steps", str(5 if cpu else args.steps)))
-    elif cpu and args.steps_asked:
-        args.steps = 5
-    if cpu:
-        command, env, why = plan_cpu(args)
-    else:
-        gpu_gib = local_gpus()[1] or (node_gpu_gib(found) if found else None) or 80.0
-        command, env, why = plan(args, gpus_per_node, gpu_gib)
-    if args.dataset == "cord-v2" and "train.py" in command[1]:
-        command[command.index("--data") + 1] = "wikitext"
-    print(f"{where}\nLayout: {why}\n\n{show(command, env)}\n", flush=True)
-    if args.dry_run or not confirm("Run it?"):
+        args.model = ask("Model (a Hugging Face id)", "HuggingFaceTB/SmolLM2-135M")
+    device_gib = local_gpus()[1] or device_gib or 80.0 if not args.cpu else device_gib
+    command, env, summary = plan(args, gpus, device_gib)
+    print(f"Devices: {where}, {device_gib:.0f} GiB {'in all' if args.cpu else 'each'}")
+    print(f"{summary}\n\n{show(command, env)}\n", flush=True)
+    if args.dry_run:
+        return 0
+    if interactive() and not args.yes and not ask("Run it?", "Y").lower().startswith("y"):
         return 0
     run_env = {**os.environ, **env}
-    if found and not cpu:
+    if found:
         run_env.setdefault("RAY_ADDRESS", args.address or "auto")
     return subprocess.run(command, env=run_env, cwd=REPO).returncode
+
+
+def trim(devices_per_node: list[int], wanted: int) -> list[int]:
+    """The first nodes' devices, up to wanted in all."""
+    out = []
+    for n in devices_per_node:
+        take = min(n, wanted - sum(out))
+        if take:
+            out.append(take)
+    return out
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -366,25 +373,36 @@ def build_parser() -> argparse.ArgumentParser:
     n.add_argument("--address", help="Ray cluster address (default: the running one)")
     n.set_defaults(func=nodes)
 
-    t = sub.add_parser("train", help="train on every GPU of the cluster")
-    t.add_argument("--model", help="Hugging Face model id")
-    t.add_argument("--dataset", help="cord-v2, synthetic or exported:DIR (text: wikitext)")
-    t.add_argument("--steps", type=int, default=None, help="training steps (default 50)")
-    t.add_argument("--batch", type=int, help="rows a step (default 8 per GPU)")
+    t = sub.add_parser("train", help="train a Hugging Face model")
+    t.add_argument("model", nargs="?", help="Hugging Face model id")
+    t.add_argument("--data", help="cord-v2, wikitext, synthetic or exported:DIR")
+    t.add_argument("-pp", "--pipeline-parallel-size", type=int, metavar="N", help="stages")
+    t.add_argument("-tp", "--tensor-parallel-size", type=int, default=1, metavar="N")
+    t.add_argument("-dp", "--data-parallel-size", type=int, metavar="N", help="copies of a stage")
+    t.add_argument("--devices", type=int, help="GPUs to use (default all), or CPU processes")
+    t.add_argument("--cpu", action="store_true", help="train on this machine's CPU")
+    t.add_argument(
+        "--tune",
+        action="store_true",
+        help="time the stages for a few steps first and re-cut by the times; a vision-language "
+        "model's vision encoder also gets its own stage, sized by them",
+    )
+    t.add_argument("--steps", type=int, default=50)
+    t.add_argument("--batch-size", type=int, help="rows a step (default 8 a GPU, 2 a CPU process)")
+    t.add_argument("--seq-len", type=int, help="tokens a row (default 2048, 128 on CPU)")
+    t.add_argument("--lr", type=float, default=1e-5)
     t.add_argument("--address", help="Ray cluster address (default: the running one)")
-    t.add_argument("--cpu", action="store_true", help="a small text model on this machine's CPU")
+    t.add_argument("-y", "--yes", action="store_true", help="run without asking")
     t.add_argument("--dry-run", action="store_true", help="print the command only")
-    t.add_argument("extra", nargs=argparse.REMAINDER, help="after --: training script flags")
     t.set_defaults(func=train)
     return p
 
 
 def main(argv=None) -> int:
-    args = build_parser().parse_args(argv)
-    if args.command == "train":
-        args.steps_asked = args.steps is None
-        args.steps = 50 if args.steps is None else args.steps
-        args.extra = [a for a in args.extra if a != "--"]
+    argv = list(sys.argv[1:] if argv is None else argv)
+    extra = argv[argv.index("--") + 1 :] if "--" in argv else []  # for the training script
+    args = build_parser().parse_args(argv[: len(argv) - len(extra) - bool(extra or "--" in argv)])
+    args.extra = extra
     return args.func(args)
 
 

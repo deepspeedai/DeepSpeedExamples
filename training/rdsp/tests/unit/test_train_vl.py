@@ -342,3 +342,37 @@ def test_ray_gets_an_nsight_config_only_when_asked():
     assert env["_nsight"] == {"t": "cuda,nvtx", "c": "cudaProfilerApi"}
     assert env["env_vars"] == train_vl.worker_env(environ)
     assert "_nsight" not in train_vl.ray_runtime_env({"HF_HOME": "/x"})
+
+
+# --cuts auto: equal stages timed first, then the vision encoder on a stage sized by the times
+
+
+def test_auto_gives_the_vision_encoder_a_stage_sized_by_the_times():
+    from ray_deepspeed_pipeline.config import MeasuredStages
+
+    stages = [f"{s}:gpus=2,tp=1,zero=1,recompute=1" for s in range(8)]
+    args = train_vl.build_parser().parse_args(
+        ["--stages", "8", "--cuts", "auto", "--rows", "2", "--microbatches", "64"]
+        + [w for s in stages for w in ("--stage", s)]
+    )
+    ones = (1,) * 8
+    # stage 0: 3 decoder blocks at 1 s each, plus 13 s of vision encoder
+    equal = MeasuredStages((3, 9, 15, 21, 27, 33, 38), (16, 6, 6, 6, 6, 6, 5.5, 3), ones, ones, 70)
+    vision = MeasuredStages((0, 7, 14, 21, 28, 35), (7,) * 7, ones[:7], ones[:7], 70)
+    timings = [equal, vision]
+
+    class Engine:
+        stage_blocks = [(0, 3), (3, 9), (9, 15), (15, 21), (21, 27), (27, 33), (33, 38), (38, 40)]
+
+        def measure_stages(self, data, steps, skip):
+            return timings.pop(0)
+
+        def shutdown(self):
+            pass
+
+    policy = train_vl.auto_policy(
+        args, lambda partition, conf: Engine(), rdsp.BalancedTransformerBlocks(), lambda: iter([])
+    )
+    assert [s.num_gpus for s in args.stage] == [4] + [2] * 6  # the published 35B layout
+    assert (args.stages, args.rows, args.microbatches) == (7, 4, 32)
+    assert policy.vision_stage and policy.measured is vision

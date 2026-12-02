@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # DeepSpeed Team
 
-"""The rdsp command: the layout rdsp train picks, the command it runs (which the training
+"""The rdsp command: the parallelism rdsp train picks, the command it runs (which the training
 script must parse), and the Ray command rdsp setup runs. No cluster or GPU needed."""
 
 import importlib.util
@@ -26,64 +26,109 @@ def flag(flags, name):
     return flags[flags.index(name) + 1]
 
 
-def test_the_fewest_stages_that_fit_and_one_row_per_gpu():
-    layout = cli.auto_layout([8, 8], params=9.4e9, gpu_gib=80)
-    assert flag(layout.flags, "--stages") == "2"  # two 8-GPU stages, one per node
-    assert int(flag(layout.flags, "--rows")) * int(flag(layout.flags, "--microbatches")) == 128
+def test_a_small_model_gets_one_stage_and_data_parallel_copies():
+    par = cli.choose_parallelism([8], params=0.6e9, device_gib=80)
+    assert (par.pp, par.tp, par.dp) == (1, 1, 8)
 
 
-def test_a_bigger_model_gets_more_stages_and_recompute():
-    layout = cli.auto_layout([8, 8], params=35e9, gpu_gib=80)
-    assert flag(layout.flags, "--stages") == "8"
-    assert "recompute=1" in " ".join(layout.flags)
+def test_a_bigger_model_gets_the_fewest_stages_that_fit():
+    par = cli.choose_parallelism([8, 8], params=9.4e9, device_gib=80)
+    assert (par.pp, par.dp) == (2, 8) and par.gib <= 0.5 * 80
 
 
-def test_a_model_too_big_for_the_gpus_says_so():
-    assert "may not fit" in cli.auto_layout([8], params=27e9, gpu_gib=80).why
+def test_stages_stay_inside_a_node():
+    par = cli.choose_parallelism([4, 4, 4], params=20e9, device_gib=80)
+    assert 4 % (par.tp * par.dp) == 0
 
 
-def test_stages_never_span_nodes():
-    layout = cli.auto_layout([4, 4, 4], params=1e9, gpu_gib=80)
-    widths = {s.split("gpus=")[1].split(",")[0] for s in layout.flags if "gpus=" in s}
-    assert widths == {"4"}
+def test_given_sizes_fill_in_the_rest_and_must_multiply_to_the_devices():
+    assert cli.choose_parallelism([8], 7e9, 80, pp=2).dp == 4
+    assert cli.choose_parallelism([8], 7e9, 80, pp=2, tp=2).dp == 2
+    with pytest.raises(SystemExit, match="not 8 devices"):
+        cli.choose_parallelism([8], 7e9, 80, pp=3, dp=2)
 
 
-def test_one_gpu_trains_one_stage():
-    assert flag(cli.auto_layout([1], params=0.6e9, gpu_gib=24).flags, "--stages") == "1"
+def test_a_model_too_big_says_so():
+    assert "does not fit" in cli.choose_parallelism([8], 27e9, 80).why
+
+
+def test_cpu_processes_share_the_machines_memory():
+    small = cli.choose_parallelism([2], 0.135e9, 24, state_bytes=cli.CPU_BYTES, shared_memory=True)
+    larger = cli.choose_parallelism([2], 0.6e9, 24, state_bytes=cli.CPU_BYTES, shared_memory=True)
+    assert (small.pp, small.dp) == (1, 2) and (larger.pp, larger.dp) == (2, 1)
+
+
+def test_every_copy_gets_one_row_and_every_stage_two_microbatches():
+    par = cli.choose_parallelism([8], 7e9, 80, pp=4)
+    flags = cli.layout_flags(par, batch=4, zero=1)
+    assert flag(flags, "--rows") == "2" and flag(flags, "--microbatches") == "8"
 
 
 def args(**kw):
-    defaults = dict(model="Qwen/Qwen3.5-2B", dataset="cord-v2", steps=50, batch=None, extra=[])
+    defaults = dict(
+        model="Qwen/Qwen3-0.6B",
+        data=None,
+        pipeline_parallel_size=None,
+        tensor_parallel_size=1,
+        data_parallel_size=None,
+        cpu=False,
+        tune=False,
+        steps=50,
+        batch_size=None,
+        seq_len=None,
+        lr=1e-5,
+        extra=[],
+    )
     return types.SimpleNamespace(**{**defaults, **kw})
 
 
-def test_a_vision_model_runs_train_vl_with_a_layout_it_parses(monkeypatch):
+def test_a_text_model_runs_train_py_with_flags_it_parses(monkeypatch):
+    monkeypatch.setattr(cli, "model_info", lambda model: (False, True, 0.6e9))
+    command, env, summary = cli.plan(args(), [8], 80.0)
+    assert command[1].endswith("train.py") and env == {} and "pp=1" in summary
+    parser_of("train.py").parse_args(command[2:])
+
+
+def test_a_vision_model_runs_train_vl_and_unties_across_stages(monkeypatch):
     monkeypatch.setattr(cli, "model_info", lambda model: (True, True, 2.3e9))
-    command, env, why = cli.plan(args(), [8], 80.0)
+    command, _, _ = cli.plan(args(model="Qwen/Qwen3.5-2B", pipeline_parallel_size=2), [8], 80.0)
     assert command[1].endswith("train_vl.py") and "--untie-embeddings" in command
     parser_of("train_vl.py").parse_args(command[2:])
 
 
-def test_a_published_model_and_gpu_count_gets_the_published_layout(monkeypatch):
-    monkeypatch.setattr(cli, "model_info", lambda model: (True, False, 35e9))
-    command, env, why = cli.plan(args(model="Qwen/Qwen3.5-35B-A3B"), [8, 8], 80.0)
-    assert "published" in why and env == {"RDSP_P2P_TIMEOUT_S": "900"}
-    assert flag(command, "--cuts") == "0,measured"
-    parser_of("train_vl.py").parse_args(command[2:])
+@pytest.mark.parametrize("vision,cuts", [(True, "auto"), (False, "measured")])
+def test_tune_times_the_stages_first(monkeypatch, vision, cuts):
+    monkeypatch.setattr(cli, "model_info", lambda model: (vision, False, 9e9))
+    command, _, summary = cli.plan(args(tune=True, pipeline_parallel_size=2), [8], 80.0)
+    assert flag(command, "--cuts") == cuts and "Tuning" in summary
+    parser_of("train_vl.py" if vision else "train.py").parse_args(command[2:])
 
 
-def test_a_text_model_runs_train_py(monkeypatch):
-    monkeypatch.setattr(cli, "model_info", lambda model: (False, False, 0.6e9))
-    command, _, _ = cli.plan(args(model="Qwen/Qwen3-0.6B", dataset="wikitext"), [4], 24.0)
-    assert command[1].endswith("train.py")
-    parser_of("train.py").parse_args(command[2:])
+def test_a_cpu_run_uses_fp32_and_its_own_ray(monkeypatch):
+    monkeypatch.setattr(cli, "model_info", lambda model: (False, True, 0.6e9))
+    command, env, _ = cli.plan(args(cpu=True), [2], 24.0)
+    assert env == {"RAY_ADDRESS": "local", "DS_ACCELERATOR": "cpu"}
+    parsed = parser_of("train.py").parse_args(command[2:])
+    assert parsed.dtype == "fp32" and parsed.data == "synthetic"
 
 
-def test_your_own_layout_replaces_the_picked_one(monkeypatch):
-    monkeypatch.setattr(cli, "model_info", lambda model: (True, False, 9e9))
-    extra = ["--stages", "2", "--stage", "0:gpus=8", "--stage", "1:gpus=8"]
-    command, _, why = cli.plan(args(extra=extra), [8, 8], 80.0)
-    assert why == "your layout" and command.count("--stages") == 1
+def test_a_cpu_run_refuses_a_vision_model(monkeypatch):
+    monkeypatch.setattr(cli, "model_info", lambda model: (True, False, 2e9))
+    with pytest.raises(SystemExit, match="text models"):
+        cli.plan(args(cpu=True), [2], 24.0)
+
+
+def test_without_gpus_or_cpu_flag_train_stops(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "cluster_nodes", lambda address: None)
+    monkeypatch.setattr(cli, "local_gpus", lambda: (0, None))
+    assert cli.main(["train", "Qwen/Qwen3-0.6B"]) == 1
+    assert "--cpu" in capsys.readouterr().err
+
+
+def test_the_model_is_the_argument_and_parallelism_takes_vllm_style_flags():
+    parsed = cli.build_parser().parse_args(["train", "Qwen/Qwen3-0.6B", "-pp", "2", "-tp", "2"])
+    assert parsed.model == "Qwen/Qwen3-0.6B"
+    assert (parsed.pipeline_parallel_size, parsed.tensor_parallel_size) == (2, 2)
 
 
 @pytest.fixture
@@ -95,10 +140,8 @@ def quiet_setup(monkeypatch):
 
 def test_setup_starts_a_cluster(quiet_setup, capsys):
     assert cli.main(["setup", "--head", "--dry-run"]) == 0
-    assert (
-        "/usr/bin/ray start --disable-usage-stats --num-gpus=8 --head --port=6379"
-        in capsys.readouterr().out
-    )
+    out = capsys.readouterr().out
+    assert "/usr/bin/ray start --disable-usage-stats --num-gpus=8 --head --port=6379" in out
 
 
 def test_setup_joins_a_cluster_at_the_default_port(quiet_setup, capsys):
@@ -106,22 +149,8 @@ def test_setup_joins_a_cluster_at_the_default_port(quiet_setup, capsys):
     assert "--address=10.0.0.5:6379" in capsys.readouterr().out
 
 
-def test_a_cpu_run_trains_a_text_model_on_a_private_ray(monkeypatch):
-    monkeypatch.setattr(cli, "model_info", lambda model: (False, True, 0.135e9))
-    command, env, _ = cli.plan_cpu(args(model=cli.CPU_MODEL, dataset="synthetic", steps=5))
-    assert command[1].endswith("train.py") and env == cli.CPU_ENV
-    parsed = parser_of("train.py").parse_args(command[2:])
-    assert parsed.dtype == "fp32" and parsed.stages == 2
-
-
-def test_a_cpu_run_refuses_a_vision_model(monkeypatch):
-    monkeypatch.setattr(cli, "model_info", lambda model: (True, False, 2e9))
-    with pytest.raises(SystemExit, match="text models"):
-        cli.plan_cpu(args())
-
-
-def test_without_gpus_or_cpu_flag_train_stops(monkeypatch, capsys):
-    monkeypatch.setattr(cli, "cluster_nodes", lambda address: None)
-    monkeypatch.setattr(cli, "local_gpus", lambda: (0, None))
-    assert cli.main(["train", "--model", "Qwen/Qwen3-0.6B"]) == 1
-    assert "rdsp train --cpu" in capsys.readouterr().err
+def test_flags_after_a_double_dash_go_to_the_training_script(monkeypatch):
+    seen = []
+    monkeypatch.setattr(cli, "train", lambda parsed: seen.append(parsed) or 0)
+    assert cli.main(["train", "M", "-pp", "2", "--", "--zero", "2"]) == 0
+    assert seen[0].pipeline_parallel_size == 2 and seen[0].extra == ["--zero", "2"]

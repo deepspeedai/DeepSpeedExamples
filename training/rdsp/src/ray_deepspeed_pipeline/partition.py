@@ -281,6 +281,26 @@ def measured_cuts(
     )
 
 
+def vision_stage_gpus(measured, n_blocks: int, stage_gpus: int, total_gpus: int) -> int | None:
+    """GPUs for a vision-only first stage, from steps measured on equal stages of stage_gpus
+    GPUs each (the vision encoder on stage 0 with some decoder blocks): the count, a multiple
+    of stage_gpus, that minimizes the slower of the vision encoder's time over its GPUs and
+    the decoder's over the rest. Decoder time per block comes from the stages after the first
+    (the middle ones when there are, else the last one, whose time includes the head). None if
+    no count leaves GPUs for the decoder."""
+    ranges = measured.block_ranges(n_blocks)
+    later = range(1, len(ranges) - 1) if len(ranges) > 2 else range(1, len(ranges))
+    blocks = sum(ranges[s][1] - ranges[s][0] for s in later)
+    options = range(stage_gpus, total_gpus, stage_gpus)
+    if not blocks or not options:
+        return None
+    rate = sum(measured.seconds[s] for s in later) / blocks
+    first = ranges[0][1] - ranges[0][0]
+    vision = max(0.0, measured.seconds[0] - first * rate) * stage_gpus  # GPU-seconds a step
+    decoder = sum(measured.seconds) * stage_gpus - vision
+    return min(options, key=lambda k: max(vision / k, decoder / (total_gpus - k)))
+
+
 def _decoder_stages(measured):
     """A vision-only first stage's measurements left out: the decoder stages' own, for
     re-cutting the decoder alone. The vision stage keeps its GPUs and its cut at 0."""
@@ -608,7 +628,7 @@ _CAUSAL_LM_TYPES = ("llama", "qwen3", "qwen3_moe")
 def select_stage_builder(model: nn.Module):
     """The stage builder a model needs, decided from its structure.
 
-    HF causal LMs of a _CAUSAL_LM_TYPES type with the llama-style layout
+    HF causal LMs of a _CAUSAL_LM_TYPES type with real weights and the llama-style layout
     (`embed_tokens`, `norm` and `rotary_emb` next to the block list, `lm_head`
     at the top) get build_causal_lm_stage, unless they use eager attention:
     that stage passes no mask, which SDPA and flash attention read as causal
@@ -625,8 +645,10 @@ def select_stage_builder(model: nn.Module):
     config = getattr(model, "config", None)
     model_type = getattr(config, "model_type", None)
     eager = getattr(config, "_attn_implementation", None) == "eager"
+    skeleton = any(p.is_meta for p in model.parameters())  # weights load per stage: HF builder
     if (
-        model_type in _CAUSAL_LM_TYPES
+        not skeleton
+        and model_type in _CAUSAL_LM_TYPES
         and not eager
         and present == set(_CAUSAL_LM_PARTS)
         and has_head

@@ -16,10 +16,10 @@ Then start the cluster and train:
 rdsp setup                    # node 0: starts the cluster and prints the join command
 rdsp setup --join <node 0>    # every other node
 rdsp nodes                    # check that every GPU is there
-rdsp train --model Qwen/Qwen3.5-9B --steps 15
+rdsp train Qwen/Qwen3.5-9B --steps 15 --tune
 ```
 
-`rdsp train` picks a layout for the GPUs it finds and prints the command before it runs it. On 16 GPUs it uses the published layout for Qwen3.5-9B, 27B and 35B-A3B.
+`rdsp train` picks the layout for the GPUs it finds and prints the command before it runs it. `--tune` times the stages first and re-cuts them; the vision encoder gets its own stage.
 
 ## Time it
 
@@ -31,10 +31,4 @@ It prints the median time of steps 6–15 and tokens/s per GPU (`--gpus` for the
 
 ## The published results
 
-The published rdsp numbers ([docs/BENCHMARK_RESULTS.md](../docs/BENCHMARK_RESULTS.md)) came from the layouts `rdsp train` uses on 16 H100s, trained on rows exported from Megatron-Bridge's CORD-v2 loader so that every system saw the same data:
-
-```bash
-rdsp train --model Qwen/Qwen3.5-35B-A3B --dataset exported:<rows> --steps 15
-```
-
-[compare/](compare/README.md) holds the scripts that export those rows and run Megatron-Bridge, TorchTitan and MegatronMIMO.
+The published rdsp numbers ([docs/BENCHMARK_RESULTS.md](../docs/BENCHMARK_RESULTS.md)) trained on rows exported from Megatron-Bridge's CORD-v2 loader, so that every system saw the same data. [compare/](compare/README.md) holds the scripts that export those rows, run rdsp's published layouts, and run Megatron-Bridge, TorchTitan and MegatronMIMO.

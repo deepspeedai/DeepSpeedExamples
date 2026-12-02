@@ -25,6 +25,7 @@ import dataclasses
 import glob
 import itertools
 import json
+import math
 import os
 import random
 import time
@@ -35,6 +36,7 @@ import torch.nn.functional as F
 import ray_deepspeed_pipeline as rdsp
 from ray_deepspeed_pipeline.config import MASTER_WEIGHTS_KEY, OPTIMIZER_GROUP_NUMEL_KEY
 from ray_deepspeed_pipeline.gated_norm import fuse_gated_norms
+from ray_deepspeed_pipeline.partition import vision_stage_gpus
 from train import parse_stage
 
 COLORS = ["red", "green", "blue", "yellow", "purple", "orange", "white", "black"]
@@ -259,7 +261,7 @@ def partition_policy(cuts: str, ratio):
     """--cuts as a partition policy. ratio() measures the vision encoder's cost
     per text token from the first step; only 'balanced' (and 'measured',
     whose calibration runs with the balanced cut) need it."""
-    if cuts in ("balanced", "measured"):
+    if cuts in ("balanced", "measured", "auto"):
         return rdsp.BalancedTransformerBlocks(vision_token_ratio=ratio())
     if cuts in ("0,balanced", "0,measured"):  # encoder alone on stage 0, decoder over the rest
         return rdsp.BalancedTransformerBlocks(vision_stage=True)
@@ -289,6 +291,48 @@ def calibrated_policy(args, engine, data, estimate):
         engine.shutdown()
     print(f"measured: {measured}", flush=True)
     return dataclasses.replace(estimate, measured=measured)
+
+
+def vision_stage_layout(stages: list, k: int) -> list:
+    """The vision encoder alone on a stage of k GPUs, then the decoder on as many stages as the
+    other GPUs fill at the width (and settings) of the given equal stages."""
+    width = stages[0].num_gpus
+    count = (sum(s.num_gpus for s in stages) - k) // width
+    vision = dataclasses.replace(
+        stages[0], stage=0, num_gpus=k, tp=1, sp=1, ep=1, fold=False, recompute_blocks=None
+    )
+    template = stages[min(1, len(stages) - 1)]
+    return [vision] + [dataclasses.replace(template, stage=i + 1) for i in range(count)]
+
+
+def auto_policy(args, build, estimate, new_data):
+    """--cuts auto: time the given equal stages (balanced cut, learning rate 0); then give the
+    vision encoder a stage of its own, of the GPU count those times call for, and time again to
+    re-cut the decoder (0,measured). Rows per microbatch become a multiple of every stage's
+    data-parallel copies, keeping the rows a step. Without equal stages: measured cuts only."""
+    engine = build(estimate, ds_config(args, lr=0.0))
+    blocks = engine.stage_blocks[-1][1]
+    timed = calibrated_policy(args, engine, new_data(), estimate)
+    widths = {s.num_gpus for s in args.stage}
+    if len(args.stage) != args.stages or args.stages < 2 or len(widths) != 1:
+        return timed
+    total = sum(s.num_gpus for s in args.stage)
+    k = vision_stage_gpus(timed.measured, blocks, widths.pop(), total)
+    if k is None:
+        return timed
+    args.stage = vision_stage_layout(args.stage, k)
+    args.stages = len(args.stage)
+    decoder = args.stage[1]
+    rows = math.lcm(k, decoder.num_gpus // (decoder.tp * decoder.sp))
+    args.microbatches = max(args.rows * args.microbatches // rows, 2 * args.stages)
+    args.rows = rows
+    print(
+        f"vision stage: {k} GPUs, then {args.stages - 1} decoder stages; "
+        f"{rows} rows x {args.microbatches} microbatches",
+        flush=True,
+    )
+    vision = rdsp.BalancedTransformerBlocks(vision_stage=True)
+    return calibrated_policy(args, build(vision, ds_config(args, lr=0.0)), new_data(), vision)
 
 
 def loss_function(args):
@@ -468,7 +512,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="'balanced', 'measured' (balanced, then re-cut by the stage "
         "times and memory --calibration-steps profiled steps measure), "
         "'0,balanced' (vision encoder alone on stage 0), '0,measured' (that, "
-        "the decoder stages then re-cut as measured does), 'even', or e.g. 9,18",
+        "the decoder stages then re-cut as measured does), 'auto' (time equal stages, "
+        "then give the vision encoder a stage sized by the times, then 0,measured), "
+        "'even', or e.g. 9,18",
     )
     p.add_argument(
         "--calibration-steps",
@@ -721,6 +767,10 @@ def main(argv=None):
         partition = calibrated_policy(
             args, build(partition, ds_config(args, lr=0.0)), new_data(), partition
         )
+    if args.cuts == "auto":
+        partition = auto_policy(args, build, partition, new_data)
+        data = new_data()  # rows per microbatch may have changed
+        first = [next(data) for _ in range(args.microbatches)]
     engine = build(partition, ds_config(args))
 
     if reference is not None:

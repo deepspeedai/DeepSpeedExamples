@@ -11,6 +11,7 @@ Requires an attached or local Ray cluster with enough GPUs for the layout.
 """
 
 import argparse
+import dataclasses
 import itertools
 import json
 import time
@@ -51,14 +52,20 @@ def parse_stage(spec: str) -> StageOverride:
     return StageOverride(**kwargs)
 
 
-def load_model(name: str, dtype: torch.dtype):
-    model = transformers.AutoModelForCausalLM.from_pretrained(name, dtype=dtype)
-    if model.get_output_embeddings().weight is model.get_input_embeddings().weight:
-        # rdsp rejects parameters shared across stages
-        head = model.get_output_embeddings()
-        head.weight = torch.nn.Parameter(model.get_input_embeddings().weight.detach().clone())
-        model.config.tie_word_embeddings = False
-    return model
+def load_model(name: str, dtype: torch.dtype, stages: int):
+    """The model as an empty skeleton and its checkpoint folder: each stage reads only its own
+    weights from the checkpoint, so the driver never holds the whole model. A head tied to the
+    input embedding is untied when they could land on different stages."""
+    import accelerate
+    import huggingface_hub
+
+    config = transformers.AutoConfig.from_pretrained(name)
+    if stages > 1:
+        config.tie_word_embeddings = False
+    with accelerate.init_empty_weights():
+        model = transformers.AutoModelForCausalLM.from_config(config, dtype=dtype)
+    patterns = ["*.json", "*.safetensors", "*.txt", "*.model", "*.jinja"]
+    return model, huggingface_hub.snapshot_download(name, allow_patterns=patterns)
 
 
 def token_stream(args, tokenizer):
@@ -121,8 +128,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--cuts",
         default="",
-        help="block indices where stages 1.. start, e.g. 9,18,27; "
-        "'balanced' for cost-balanced cuts; default: even layer counts",
+        help="block indices where stages 1.. start, e.g. 9,18,27; 'balanced' for cuts by "
+        "parameter count; 'measured' to time every stage for a few steps first and re-cut "
+        "by their times; default: even layer counts",
     )
     p.add_argument(
         "--stage",
@@ -155,25 +163,40 @@ def main(argv=None):
     torch.manual_seed(args.seed)
     ray.init(ignore_reinit_error=True)
     dtype = torch.bfloat16 if args.dtype == "bf16" else torch.float32
-    model = load_model(args.model, dtype)
+    model, weights = load_model(args.model, dtype, args.stages)
     tokenizer = transformers.AutoTokenizer.from_pretrained(args.model)
-    if args.cuts == "balanced":
+    if args.cuts in ("balanced", "measured"):
         partition = rdsp.BalancedTransformerBlocks()
     elif args.cuts:
         partition = rdsp.ExplicitCuts(tuple(int(c) for c in args.cuts.split(",")))
     else:
         partition = rdsp.UniformTransformerBlocks()
-    engine, _, _, _ = rdsp.initialize(
-        model=model,
-        config=ds_config(args),
-        loss_fn=loss_fn,
-        pipeline_config=rdsp.PipelineConfig(
-            stages=args.stages, partition=partition, stage_overrides=tuple(args.stage)
-        ),
-    )
-    del model  # the stages hold their own copies
+
+    def build(partition, lr):
+        config = ds_config(args)
+        config["optimizer"]["params"]["lr"] = lr
+        engine, _, _, _ = rdsp.initialize(
+            model=model,
+            config=config,
+            loss_fn=loss_fn,
+            weights=weights,
+            pipeline_config=rdsp.PipelineConfig(
+                stages=args.stages, partition=partition, stage_overrides=tuple(args.stage)
+            ),
+        )
+        print(f"stages (blocks): {engine.stage_blocks}", flush=True)
+        return engine
 
     data = microbatches(args, tokenizer)
+    if args.cuts == "measured":  # time each stage at learning rate 0, then re-cut by the times
+        calibration = build(partition, lr=0.0)
+        try:
+            measured = calibration.measure_stages(data, steps=3, skip=1)
+        finally:
+            calibration.shutdown()
+        print(f"measured: {measured}", flush=True)
+        partition = dataclasses.replace(partition, measured=measured)
+    engine = build(partition, lr=args.lr)
     tokens_per_step = args.microbatches * args.rows * args.seq
     for step in range(args.steps):
         start = time.perf_counter()

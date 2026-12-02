@@ -13,22 +13,34 @@ It installs rdsp with DeepSpeed (`gpu`) and what the training scripts use (`trai
 ## Train with the rdsp command
 
 ```bash
-rdsp setup                    # first node: starts a Ray cluster, prints the join command
-rdsp setup --join <address>   # every other node
-rdsp nodes                    # every node and GPU in the cluster
-rdsp train                    # asks for the model, data and steps
+rdsp setup                     # first node: starts a Ray cluster, prints the join command
+rdsp setup --join <address>    # every other node
+rdsp nodes                     # every node and GPU in the cluster
+rdsp train Qwen/Qwen3.5-9B     # train on every GPU
 ```
 
-`rdsp train` finds every GPU in the cluster, picks a layout and shows the command before it runs it. Equal stages each stay inside one node, as few as fit in memory, one row per GPU per microbatch. On 16 GPUs, Qwen3.5-9B, 27B and 35B-A3B get their published layouts. Without a cluster it uses this machine's GPUs.
+`rdsp train MODEL` prints the layout and the command it runs, and asks before running (`-y` skips the question). Run without a model on a terminal, it asks for one. Without a cluster it uses this machine's GPUs, and without GPUs it offers the CPU.
 
-| `rdsp train` flag | Meaning |
+How it decides the parallelism you don't set:
+- `-tp` (GPUs splitting each layer) is 1.
+- `-pp` (pipeline stages) is the fewest whose share of the model fits in half a GPU's memory, each stage inside one node. The memory estimate is bf16 weights, fp32 gradients, and fp32 master weights and Adam state split over a stage's copies.
+- `-dp` (copies of each stage) takes the remaining GPUs. Each copy gets one row per microbatch, and each stage at least two microbatches.
+- Blocks recompute in backward when the training state leaves little room for activations.
+- The cuts between stages balance the stages' parameter counts. With `--tune`, rdsp first times every stage for a few steps at learning rate 0 and re-cuts by the times within each GPU's memory. A vision-language model's vision encoder then also gets a stage of its own, with as many GPUs as the timing calls for.
+
+On the CPU (`--cpu`), each device is a process (2 by default, `--devices` for more); they share the machine's memory, and a stage takes no tensor parallelism.
+
+| Flag | Meaning |
 |---|---|
-| `--model` | a Hugging Face id; vision-language models run `train_vl.py`, text models `train.py` |
-| `--dataset` | `cord-v2`, `synthetic` or `exported:DIR`; text models: `wikitext` or `synthetic` |
-| `--steps`, `--batch` | training steps (default 50) and rows a step (default 8 per GPU) |
-| `--cpu` | a small text model (default SmolLM2-135M) on this machine's CPU, two stages, to try rdsp without GPUs |
+| `MODEL` | a Hugging Face id; vision-language models run `train_vl.py`, text models `train.py` |
+| `-pp`, `-tp`, `-dp` | pipeline stages, GPUs per layer, copies of each stage; together they use every device |
+| `--devices N` | use N GPUs instead of all, or N CPU processes with `--cpu` |
+| `--tune` | time the stages first and re-cut by the times; vision encoders get their own stage |
+| `--data` | `cord-v2` or `exported:DIR` for vision-language models, `wikitext` for text, `synthetic` for either |
+| `--steps`, `--batch-size`, `--seq-len`, `--lr` | training steps (50), rows a step (8 a GPU), tokens a row (2048), learning rate |
+| `--cpu` | train on this machine's CPU: small text models, to try rdsp out |
 | `--dry-run` | print the command only |
-| `-- <flags>` | passed to the training script; your own `--stages` and `--stage` replace the picked layout |
+| `-- FLAGS` | passed to the training script as they are |
 
 ## Run a recipe
 
