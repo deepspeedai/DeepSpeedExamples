@@ -31,4 +31,4 @@ It prints the median time of steps 6–15 and tokens/s per GPU (`--gpus` for the
 
 ## The published results
 
-The published rdsp numbers ([docs/BENCHMARK_RESULTS.md](../docs/BENCHMARK_RESULTS.md)) trained on rows exported from Megatron-Bridge's CORD-v2 loader, so that every system saw the same data. [compare/](compare/README.md) holds the scripts that export those rows, run rdsp's published layouts, and run Megatron-Bridge, TorchTitan and MegatronMIMO.
+The published rdsp numbers ([docs/BENCHMARK_RESULTS.md](../docs/BENCHMARK_RESULTS.md)) trained on rows exported from Megatron-Bridge's CORD-v2 loader, so that every system saw the same data. rdsp's published layouts are recipes: `recipes/qwen35-9b-vision4-pp6dp2.sh`, `qwen35-27b-vision2-pp7dp2.sh` and `qwen35-35b-a3b-vision4-pp6dp2.sh`. [compare/](compare/README.md) holds the scripts that export those rows and run the recipes against Megatron-Bridge, TorchTitan and MegatronMIMO.

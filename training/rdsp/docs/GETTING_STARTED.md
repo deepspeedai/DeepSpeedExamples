@@ -46,7 +46,7 @@ On the CPU (`--cpu`), each device is a worker process (2 by default, `--devices`
 
 ## Run a recipe
 
-Each script in `recipes/` is one tested layout. Extra flags override the recipe's.
+Each script in `recipes/` is one tested layout. Extra flags override the recipe's. The 16-GPU recipes run from the first node of a two-node cluster (`rdsp setup`).
 
 | Recipe | Layout | GPUs |
 |---|---|---|
@@ -56,6 +56,9 @@ Each script in `recipes/` is one tested layout. Extra flags override the recipe'
 | `qwen35-4b-tp4pp2dp1.sh` | 2 stages, each TP4 | 8 |
 | `qwen35-4b-vision1-tp2dp2.sh` | vision encoder on 1 GPU, language TP2 × DP2 | 5 (80 GB) |
 | `qwen35-4b-coloc-tp2pp2dp2.sh` | vision encoder on every GPU, 2 stages of TP2 × DP2 | 8 (80 GB) |
+| `qwen35-9b-vision4-pp6dp2.sh` | vision encoder on 4 GPUs, 6 language stages of 2 GPUs | 16 (80 GB) |
+| `qwen35-27b-vision2-pp7dp2.sh` | vision encoder on 2 GPUs, 7 language stages of 2 GPUs, recompute | 16 (80 GB) |
+| `qwen35-35b-a3b-vision4-pp6dp2.sh` | vision encoder on 4 GPUs, 6 language stages of 2 GPUs, recompute, Liger's expert kernel | 16 (80 GB) |
 | `qwen3-text-pp.sh` | Qwen3-0.6B, text only: a ZeRO-2 stage and a TP2 stage | 4 |
 
 ```bash

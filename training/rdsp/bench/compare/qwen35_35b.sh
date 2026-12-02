@@ -14,13 +14,8 @@ MODEL=Qwen3.5-35B-A3B
 LOGS=$LOGS/qwen35_35b
 
 case "${1:-}" in
-  rdsp)
-    export MOE_EXPERTS=liger RDSP_P2P_TIMEOUT_S=900   # Liger compiles its kernel on the first step
-    rdsp rdsp --stages 7 --cuts 0,measured --stage 0:gpus=4,tp=1,zero=1 $(stages 1 6 2 recompute=1) \
-      --rows 4 --microbatches 32 ;;
-  rdsp-hf)
-    rdsp rdsp-hf --stages 7 --cuts 0,measured --stage 0:gpus=4,tp=1,zero=1 $(stages 1 6 2 recompute=1) \
-      --rows 4 --microbatches 32 ;;
+  rdsp) recipe rdsp qwen35-35b-a3b-vision4-pp6dp2.sh ;;
+  rdsp-hf) recipe rdsp-hf qwen35-35b-a3b-vision4-pp6dp2.sh --moe-experts hf ;;
   bridge)
     export CONTAINER_ENV="CUDA_DEVICE_MAX_CONNECTIONS=32 NUM_OF_HYBRID_EP_RANKS_PER_NVLINK_DOMAIN=8 \
 NVLINK_DOMAIN_SIZE=8 USE_MNNVL=0"

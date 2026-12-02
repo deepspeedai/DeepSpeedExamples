@@ -12,12 +12,11 @@ set -euo pipefail
 MODEL=Qwen3.5-27B
 . "$(dirname "$0")/lib/common.sh"
 LOGS=$LOGS/qwen35_27b
-VISION2="--stages 8 --cuts 0,measured --stage 0:gpus=2,tp=1,zero=1 $(stages 1 7 2 recompute=1) \
---rows 2 --microbatches 64"
+RECIPE_27B=qwen35-27b-vision2-pp7dp2.sh
 
 case "${1:-}" in
-  rdsp) rdsp rdsp $VISION2 ;;
-  rdsp-fp32) rdsp rdsp-fp32 $VISION2 --grad-dtype fp32 --master-dtype fp32 ;;
+  rdsp) recipe rdsp $RECIPE_27B ;;
+  rdsp-fp32) recipe rdsp-fp32 $RECIPE_27B --grad-dtype fp32 --master-dtype fp32 ;;
   rdsp-pp8)
     rdsp rdsp-pp8 --stages 8 --cuts measured --stage 0:gpus=2,tp=1,zero=1,recompute=1 \
       $(stages 1 7 2 recompute=1) --rows 2 --microbatches 64 ;;

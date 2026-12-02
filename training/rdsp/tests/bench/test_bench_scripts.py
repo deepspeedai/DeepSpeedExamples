@@ -64,14 +64,23 @@ def test_every_system_prints_one_command(script, args):
     assert len(dry(script, args)) == 1
 
 
+def train_vl_flags(command):
+    """The flags a printed rdsp command gives train_vl.py: a recipe's own, then the extras."""
+    words = shlex.split(command)
+    recipe = next((w for w in words if w.startswith("recipes/")), None)
+    if recipe is None:
+        return words[words.index("train_vl.py") + 1 :]
+    body = shlex.split(open(os.path.join(ROOT, recipe)).read().replace("\\\n", " "), comments=True)
+    own = body[body.index("$ROOT/train_vl.py") + 1 : body.index("$@")]
+    return own + words[words.index(recipe) + 1 :]
+
+
 @pytest.mark.parametrize(
     "script,args", [s for s in SYSTEMS if s[1][-1].startswith(("rdsp", "figure2"))]
 )
 def test_rdsp_flags_parse(script, args):
     (command,) = dry(script, args)
-    words = shlex.split(command)
-    flags = words[words.index("train_vl.py") + 1 :]
-    parsed = train_vl_parser().parse_args(flags)
+    parsed = train_vl_parser().parse_args(train_vl_flags(command))
     assert parsed.rows * parsed.microbatches == 128  # every run trains 128 rows a step
 
 

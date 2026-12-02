@@ -3,7 +3,8 @@
 # Sourced by the table scripts after they set MODEL: the settings every run shares and one
 # launcher per system. DRY=1 prints each command instead of running it.
 #
-#   rdsp <log> <train_vl.py flags...>                       rdsp, from one node of the Ray cluster
+#   recipe <log> <recipe> [flags...]                        an rdsp recipe, from one node of the Ray cluster
+#   rdsp <log> <train_vl.py flags...>                       rdsp on another layout, the same way
 #   bridge <log> <tp> <pp> [overrides...]                   Megatron-Bridge, on every node
 #   mimo <log> <images> <language> <rows> <gpus on node 0> <gpus on node 1>
 #                                                           MegatronMIMO, on every node
@@ -100,6 +101,13 @@ rdsp() {
     PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True RAY_ADDRESS="${RAY_ADDRESS:-auto}" \
     python train_vl.py --model "Qwen/$MODEL" --dataset "exported:$DATA_DIR/rows/$MODEL" \
     --steps "$STEPS" $RDSP_FLAGS --moe-experts "${MOE_EXPERTS:-hf}" "$@"
+}
+
+recipe() {  # the recipe on the exported rows, for $STEPS steps
+  local name=$1 file=$2; shift 2
+  run "$LOGS/$name.log" in_venv "$RDSP_VENV" "$RDSP" env HF_HOME="$DATA_DIR/hf" DS_BUILD_OPS=0 \
+    RAY_ADDRESS="${RAY_ADDRESS:-auto}" DATA="exported:$DATA_DIR/rows/$MODEL" \
+    bash "recipes/$file" --steps "$STEPS" "$@"
 }
 
 bridge() {

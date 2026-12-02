@@ -26,7 +26,7 @@ rdsp runs on a Ray cluster across the nodes: `rdsp setup` on node 0, then `rdsp 
 
 ## Run
 
-Each script takes the system to run. rdsp runs from node 0 only. Megatron-Bridge, MegatronMIMO and TorchTitan run on every node at the same time, with torchrun's variables:
+Each script takes the system to run. rdsp runs from node 0 only; its main rows run the 16-GPU recipes in [recipes/](../../recipes) on the exported rows. Megatron-Bridge, MegatronMIMO and TorchTitan run on every node at the same time, with torchrun's variables:
 
 ```bash
 bash bench/compare/qwen35_35b.sh rdsp

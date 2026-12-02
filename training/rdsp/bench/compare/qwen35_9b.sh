@@ -11,9 +11,7 @@ MODEL=Qwen3.5-9B
 LOGS=$LOGS/qwen35_9b
 
 case "${1:-}" in
-  rdsp)
-    rdsp rdsp --stages 7 --cuts 0,measured --stage 0:gpus=4,tp=1,zero=1 $(stages 1 6 2) \
-      --rows 4 --microbatches 32 ;;
+  rdsp) recipe rdsp qwen35-9b-vision4-pp6dp2.sh ;;
   bridge)
     BRIDGE_REPLAY=1 bridge bridge 1 1 train.micro_batch_size=1 ddp.overlap_grad_reduce=true \
       ddp.overlap_param_gather=true ;;
