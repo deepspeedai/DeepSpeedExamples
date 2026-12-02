@@ -1,49 +1,20 @@
 # SPDX-License-Identifier: Apache-2.0
 # DeepSpeed Team
 
-"""bench/common/two_node.sh picks each model's Bridge recipe and log suffix, and
-bench/torchtitan/cord_qwen35.py builds the 16-GPU configs the matrix runs (imported
+"""bench/torchtitan/cord_qwen35.py builds the 16-GPU configs the table scripts run (imported
 against stand-ins for TorchTitan, which CPU test machines do not have)."""
 
 import ast
 import importlib.util
 import os
 import re
-import subprocess
 import sys
 import types
 
 import pytest
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
-TWO_NODE = os.path.join(ROOT, "bench", "common", "two_node.sh")
 TITAN = os.path.join(ROOT, "bench", "torchtitan", "cord_qwen35.py")
-
-
-def sourced(tmp_path, model):
-    out = subprocess.run(
-        ["bash", "-c", f'. "{TWO_NODE}" && echo "$RECIPE $LOGS_SUFFIX"'],
-        capture_output=True,
-        text=True,
-        check=True,
-        env={**os.environ, "HOME": str(tmp_path), "MODEL": model},
-    )
-    return out.stdout.split()
-
-
-@pytest.mark.parametrize(
-    "model,recipe,suffix",
-    [
-        ("Qwen3.5-9B", "qwen35_vl_9b_sft_4gpu_h100_bf16_config", "-9b"),
-        ("Qwen3.5-27B", "qwen35_vl_27b_sft_16gpu_h100_bf16_config", "-27b"),
-    ],
-)
-def test_two_node_recipe_and_suffix(tmp_path, model, recipe, suffix):
-    assert sourced(tmp_path, model) == [recipe, suffix]
-
-
-def test_two_node_35b_keeps_no_suffix(tmp_path):
-    assert sourced(tmp_path, "Qwen3.5-35B-A3B") == ["qwen35_vl_35b_a3b_sft_16gpu_h100_bf16_config"]
 
 
 class _Made:
@@ -201,9 +172,9 @@ def test_titan_tracing_off(titan, name):
 
 
 def test_every_listed_titan_config_builds(titan):
-    # every TorchTitan config the matrix's run list names exists and builds
-    listed = os.path.join(ROOT, "bench", "matrix16", "configs.tsv")
-    names = re.findall(r"m16_titan (\w+)", open(listed).read())
+    # every TorchTitan config a table script names exists and builds
+    scripts = [os.path.join(ROOT, "bench", f"qwen35_{m}.sh") for m in ("9b", "27b", "35b")]
+    names = [n for p in scripts for n in re.findall(r"titan torchtitan (\w+)", open(p).read())]
     assert names
     for name in names:
         config = getattr(titan, name)()

@@ -59,7 +59,7 @@ To use rdsp from your own code, see the Python example in the [README](../README
 
 ## Several nodes
 
-Start a Ray cluster across the nodes, then run the training script on the first node with `RAY_ADDRESS=auto`. It passes its `RDSP_*` and `NCCL_*` variables to the workers. `bench/cluster/ray_cluster.sh` does this on AWS with EFA.
+Start a Ray cluster across the nodes, then run the training script on the first node with `RAY_ADDRESS=auto`. It passes its `RDSP_*` and `NCCL_*` variables to the workers. [bench/README.md](../bench/README.md) shows how.
 
 ## Reproducing the blog's results
 

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # DeepSpeed Team
 
-"""bench/common/bridge_replay.py: runs Megatron-Bridge's own launcher with a train loader that
+"""bench/lib/bridge_replay.py: runs Megatron-Bridge's own launcher with a train loader that
 builds every batch of the run before step 1. Checked on a stand-in for Bridge's package: its
 loaders module gets its batches from build_pretraining_data_loader, as in v0.6.0."""
 
@@ -10,7 +10,7 @@ import subprocess
 import sys
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
-REPLAY = os.path.join(ROOT, "bench", "common", "bridge_replay.py")
+REPLAY = os.path.join(ROOT, "bench", "lib", "bridge_replay.py")
 LOADERS = """
 def build_pretraining_data_loader(dataset, consumed, kind, micro_batch_size, num_workers,
                                   data_sharding, *, data_parallel_size, global_batch_size, **kw):

@@ -3,7 +3,7 @@
 # DeepSpeed Team
 # Qwen3.5-4B: the vision encoder alone on 1 GPU, the language model TP2 x DP2 on 4.
 # 5 GPUs of 80 GB. About 7.9 s a step on H100 with exported data.
-# DATA: cord-v2 (default) or exported:<dir> (bench/common/runs.sh export).
+# DATA: cord-v2 (default) or exported:<dir> (bench/prepare.sh).
 # Extra arguments override the flags below.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

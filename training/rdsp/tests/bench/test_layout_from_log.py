@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 # DeepSpeed Team
 
-"""bench/common/layout_from_log.py: Bridge's cut and the vision stage's
+"""bench/lib/layout_from_log.py: Bridge's cut and the vision stage's
 width for the two-node runs, read from rdsp's run 1 log rather than picked by hand."""
 
 import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, "..", "..", "bench", "common"))
+sys.path.insert(0, os.path.join(HERE, "..", "..", "bench", "lib"))
 
 import layout_from_log as lfl  # noqa: E402
 
@@ -65,7 +65,7 @@ def test_megatron_layout_cli(capsys):
     out = subprocess.run(
         [
             sys.executable,
-            os.path.join(HERE, "..", "..", "bench", "common", "layout_from_log.py"),
+            os.path.join(HERE, "..", "..", "bench", "lib", "layout_from_log.py"),
             "megatron-layout",
             path,
         ],

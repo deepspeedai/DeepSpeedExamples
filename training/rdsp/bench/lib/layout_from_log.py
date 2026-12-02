@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # DeepSpeed Team
 
-"""Layout choices for later two-node runs, read from rdsp's run 1 log (TP1 x PP8 x DP2, --cuts
-measured), so neither is picked by hand:
+"""Layout choices read from an rdsp run's log (TP1 x PP8 x DP2, --cuts measured), so neither is
+picked by hand:
 
     python3 layout_from_log.py megatron-cut <rdsp log> <layers>
         "F L": layers on Megatron's first and last pipeline stage
@@ -15,7 +15,7 @@ measured), so neither is picked by hand:
         k: GPUs for a vision-only first stage (--cuts 0,measured), from {2, 4, 8}, the language
         on the other GPUs as pipeline stages of 2 (or the given size, which must divide both
         GPUs - k and k); the k that minimizes the slower of vision time / k and language time /
-        (GPUs - k), both in GPU-seconds per step as run 1 measured.
+        (GPUs - k), both in GPU-seconds per step as that run measured.
 
 The log lines read: "stages (blocks): ((0, 3), (3, 9), ...)" (the last one is the measured
 cut's pipeline) and "measured: MeasuredStages(cuts=(...), seconds=(...), ...)" (the

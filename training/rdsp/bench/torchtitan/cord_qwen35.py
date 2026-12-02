@@ -3,7 +3,7 @@
 
 """TorchTitan on the rows Megatron-Bridge exported: Qwen3.5 on CORD-v2.
 
-Bridge's SFT rows, exported by bench/common/export_bridge_batches.py (the files rdsp
+Bridge's SFT rows, exported by bench/lib/export_bridge_batches.py (the files rdsp
 replays), are fed to TorchTitan unchanged: same rows in the same order, same token
 ids, same answer-only loss mask, same image patches, every row padded to 2048. Only
 the conventions change:
@@ -26,7 +26,7 @@ Run from a TorchTitan checkout (read at 3c36a77; no change to it), on 8 GPUs:
     PYTHONPATH=<this directory> EXPORTED=<dir of step_*.pt> HF_ASSETS=<HF snapshot of
     Qwen/Qwen3.5-27B> MODULE=cord_qwen35 CONFIG=qwen35_27b_cord_tp4pp2 ./run_train.sh
 
-STEPS (default 50). The two-node configs below are what bench/matrix16 runs.
+STEPS (default 50). The configs below are the ones bench/qwen35_*.sh run.
 """
 
 import os

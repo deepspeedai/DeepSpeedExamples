@@ -3,7 +3,7 @@
 # DeepSpeed Team
 # Qwen3.5-4B: 2 pipeline stages, each TP4; one row per microbatch, 64 microbatches a step.
 # 8 GPUs of 32 GB. About 13.3 s a step on 8x RTX PRO 4500 (PCIe) with exported data.
-# DATA: cord-v2 (default) or exported:<dir> (bench/common/runs.sh export).
+# DATA: cord-v2 (default) or exported:<dir> (bench/prepare.sh).
 # Extra arguments override the flags below.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
