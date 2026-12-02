@@ -178,18 +178,8 @@ case "${1:-}" in
     rdsp shared-rdsp "qwen35-$SIZE-tp2pp2dp2.sh" ;;
   tp4pp2-megatron)
     megatron tp4pp2-megatron 4 2 ;;
-  tp2dp4-megatron)    # TP2 x DP4, no pipeline
-    megatron tp2dp4-megatron 2 1 ;;
-  tp4dp2-megatron)    # TP4 x DP2, no pipeline
-    megatron tp4dp2-megatron 4 1 ;;
-  tp2pp4-megatron)    # TP2 x PP4, no data parallelism
-    megatron tp2pp4-megatron 2 4 ;;
   tp1pp8-megatron)    # TP1 x PP8: one GPU per pipeline stage
     megatron tp1pp8-megatron 1 8 ;;
-  dp8-megatron)       # data parallel 8, no TP or PP (with Megatron FSDP overrides: fully sharded)
-    megatron dp8-megatron 1 1 ;;
-  twonode-mimo)       # two nodes: language TP4 x PP2 on node 1 (ranks 0-7), images DP8 on node 2
-    mimo twonode-mimo 16 8 tp=4,pp=2,dp=1,rank_offset=0 tp=1,pp=1,dp=8,rank_offset=8 ;;
   convert-mimo)       # only the MegatronMIMO checkpoint: language on GPUs 0..CONVERT_TP-1 (TP
     # CONVERT_TP, default 1; the 27B needs 4: on one GPU its conversion runs out of memory), images
     # on the next GPU. Training reshards it on load.
@@ -198,17 +188,9 @@ case "${1:-}" in
         import --hf-model Qwen/$MODEL --megatron-path /workspace/$MODEL-mimo \
         --component language=tp=$ctp,dp=1,rank_offset=0 --component images=tp=1,dp=1,rank_offset=$ctp \
         --torch-dtype bfloat16" 2>&1 | tee "$LOGS/convert-mimo.log" ;;
-  tp2ep16-megatron)   # two nodes: TP2 x DP8, no pipeline; the experts' split comes with the
-    megatron tp2ep16-megatron 2 1 ;;   # overrides (model.expert_model_parallel_size=16)
   custom-megatron)    # any TP x PP (DP from the GPU count), log $LOGS/<CUSTOM_NAME>.log; experts,
     # layout and the rest come with MEGATRON_EXTRA
     megatron "${CUSTOM_NAME:?}" "${CUSTOM_TP:?}" "${CUSTOM_PP:?}" ;;
-  nccl-check)         # bench/cluster/nccl_check.py inside the container (its NCCL and EFA plugin),
-    # every GPU of NNODES nodes; NCCL_DEBUG=INFO shows the network it picked
-    container "NCCL_DEBUG=INFO NCCL_DEBUG_SUBSYS=INIT,NET python -m torch.distributed.run \
-      --nproc_per_node=8 --nnodes $NNODES --node_rank ${NODE_RANK:-0} \
-      --master_addr ${MASTER_ADDR:-127.0.0.1} --master_port 29415 /rdsp/bench/cluster/nccl_check.py" \
-      2>&1 | tee "$LOGS/nccl-check-container.log" ;;
   tp4pp2-rdsp)
     rdsp tp4pp2-rdsp "qwen35-$SIZE-tp4pp2dp1.sh" ;;
   coloc-rdsp)        # rdsp only: vision encoder on every GPU, language TP2 x PP2 x DP2

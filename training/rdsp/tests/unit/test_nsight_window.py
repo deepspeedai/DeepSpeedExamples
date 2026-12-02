@@ -39,3 +39,9 @@ def test_before_says_whether_this_step_starts_the_capture(monkeypatch):
     record(monkeypatch)
     window = _TraceWindow("1:2")
     assert [window.before() for _ in range(3)] == [False, True, False]
+
+
+def test_one_step_is_captured_alone(monkeypatch):
+    calls = record(monkeypatch)
+    run(_TraceWindow("1"), 3, calls)
+    assert calls == [0, "start", 1, "stop", 2]

@@ -8,12 +8,7 @@ import json
 
 import pytest
 
-from ray_deepspeed_pipeline.protocols import (
-    COMMAND_KINDS,
-    Command,
-    CommandResult,
-    resolve,
-)
+from ray_deepspeed_pipeline.protocols import Command, resolve
 
 
 def test_command_canonical_roundtrip():
@@ -38,26 +33,6 @@ def test_command_canonical_roundtrip():
     }
     with pytest.raises(dataclasses.FrozenInstanceError):
         cmd.kind = "backward"
-
-
-def test_command_kinds_cover_the_runtime_verbs():
-    assert set(COMMAND_KINDS) == {
-        "forward",
-        "backward",
-        "ready",
-        "apply",
-        "eval",
-        "save",
-        "load",
-        # stage-local dispatch: a stage's whole step
-        "step",
-        "eval_step",
-    }
-
-
-def test_result_schema():
-    r = CommandResult(command_id="x", status="ok")
-    assert r.detail == ""
 
 
 def test_resolve_unwraps_future_like_and_passes_values():

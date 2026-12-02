@@ -32,7 +32,7 @@ def test_surplus_not_consumed():
 
 
 def test_non_2tuple_entry_rejected():
-    with pytest.raises(ValidationError, match="2-tuple"):
+    with pytest.raises(ValidationError, match=r"not an \(inputs, labels\) pair"):
         take_microbatch_entries(iter([("a", "b", "c")]), 1)
     with pytest.raises(ValidationError):
         take_microbatch_entries(iter(["just-inputs"]), 1)

@@ -1,26 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 # DeepSpeed Team
 
-"""Internal contracts: the engine/coordinator seam and the worker command protocol."""
+"""The command a stage worker runs, and resolving a worker's result."""
 
 import dataclasses
 import json
-from collections.abc import Iterator
 from dataclasses import dataclass
-from typing import Any, Protocol
-
-# "step"/"eval_step" carry a stage's whole op list for one step (stage-local dispatch)
-COMMAND_KINDS = (
-    "forward",
-    "backward",
-    "ready",
-    "apply",
-    "eval",
-    "save",
-    "load",
-    "step",
-    "eval_step",
-)
+from typing import Any
 
 
 @dataclass(frozen=True)
@@ -34,7 +20,9 @@ class Command:
     generation: int
     global_step: int
     stage: int
-    kind: str  # one of COMMAND_KINDS
+    # forward, backward, eval, ready (inside a stage's "step"/"eval_step" op list), apply,
+    # save, load
+    kind: str
     microbatch: int | None
     predecessors: tuple[str, ...]
 
@@ -43,28 +31,6 @@ class Command:
 
     def canonical_json(self) -> str:
         return json.dumps(self.to_canonical_dict(), sort_keys=True, separators=(",", ":"))
-
-
-@dataclass(frozen=True)
-class CommandResult:
-    command_id: str
-    status: str  # "ok" | "failed"
-    detail: str = ""
-
-
-class Coordinator(Protocol):
-    """Runs one global step at a time and owns global_steps."""
-
-    @property
-    def global_steps(self) -> int: ...
-
-    def train_batch(self, data_iter: Iterator) -> Any: ...
-
-    def eval_batch(self, data_iter: Iterator) -> Any: ...
-
-    def save_checkpoint(self, save_dir: str, tag: str | None, **kwargs) -> Any: ...
-
-    def load_checkpoint(self, load_dir: str, tag: str | None, **kwargs) -> Any: ...
 
 
 def resolve(result: Any) -> Any:

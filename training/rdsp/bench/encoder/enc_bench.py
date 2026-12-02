@@ -176,8 +176,8 @@ def build_hf(config_dir, attn, device, recompute=False):
     torch.manual_seed(0)
     enc = modeling_qwen3_5.Qwen3_5VisionModel(hf_vision)
     if attn == "varlen":
-        # rdsp's --vision-attn varlen (coded 2026-10-17, not in the blog's runs): set after the
-        # model is built, as rdsp's use_varlen_vision_attention does
+        # rdsp's --vision-attn varlen: set after the model is built, as rdsp's
+        # use_varlen_vision_attention does
         from ray_deepspeed_pipeline import varlen_attention
 
         varlen_attention.register()

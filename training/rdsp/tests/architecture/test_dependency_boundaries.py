@@ -33,7 +33,6 @@ def test_compile_path_never_imports_ray_or_deepspeed():
         f"{PKG}.plan",
         f"{PKG}.config",
         f"{PKG}.protocols",
-        f"{PKG}.support_matrix",
     ):
         assert _import_leaks(module, ["ray", "deepspeed", "cupy"]) == [], module
 
@@ -44,7 +43,7 @@ def test_schema_modules_are_plain_data():
     import ast
     import importlib.util
 
-    for module in (f"{PKG}.plan", f"{PKG}.config", f"{PKG}.protocols", f"{PKG}.support_matrix"):
+    for module in (f"{PKG}.plan", f"{PKG}.config", f"{PKG}.protocols"):
         source = open(importlib.util.find_spec(module).origin).read()
         for node in ast.walk(ast.parse(source)):
             names = (

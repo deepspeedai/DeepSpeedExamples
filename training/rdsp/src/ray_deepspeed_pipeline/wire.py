@@ -3,9 +3,9 @@
 
 """A step's data on its way to the stage workers.
 
-Ray hands numpy arrays over without copying them (they stay in shared memory), but pickles
-tensors: the first stage of a vision-language pipeline spent 0.2-0.4 s unpickling its images
-(some 300 MB per rank) at the start of every step, its GPUs idle. So tensors travel as arrays.
+Ray passes numpy arrays through shared memory without copying them but pickles tensors, and a
+step's images (hundreds of MB per rank) would be unpickled while the GPUs wait. So tensors
+travel as arrays.
 """
 
 import warnings

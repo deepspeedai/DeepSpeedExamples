@@ -17,7 +17,7 @@ DS = {"gradient_accumulation_steps": 2, "train_batch_size": 8}
 
 
 def test_layout_types_are_public():
-    assert {"StageOverride", "ConnectionOverride"} <= set(rdsp.__all__)
+    assert {"StageOverride", "ColocatedVision"} <= set(rdsp.__all__)
 
 
 def _stated(obj) -> bool:

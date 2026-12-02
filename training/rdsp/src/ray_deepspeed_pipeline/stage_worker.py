@@ -14,6 +14,7 @@ import contextlib
 import json
 import os
 import socket
+import tempfile
 import time
 import traceback
 
@@ -52,13 +53,16 @@ def _free_port() -> int:
 
 
 class _TraceWindow:
-    """RDSP_NSIGHT_STEPS="first:last": capture only those of this worker's steps (0-based,
-    inclusive) in Nsight Systems started with `-c cudaProfilerApi`: torch.cuda.profiler starts
-    before `first` and stops after `last`. Off unless the variable is set."""
+    """RDSP_NSIGHT_STEPS="first:last" (or one step, "first"): capture only those of this
+    worker's steps (0-based, inclusive) in Nsight Systems started with `-c cudaProfilerApi`:
+    torch.cuda.profiler starts before `first` and stops after `last`. Off unless set."""
 
     def __init__(self, spec: str | None = None):
         spec = os.environ.get("RDSP_NSIGHT_STEPS") if spec is None else spec
-        self.window = tuple(int(x) for x in spec.split(":")) if spec else None
+        self.window = None
+        if spec:
+            first, _, last = spec.partition(":")
+            self.window = (int(first), int(last or first))
         self.step = -1
 
     def before(self) -> bool:
@@ -374,7 +378,7 @@ class StageWorkerActor:
     def run_step(self, *args, **kwargs):
         """_run_step, under the torch profiler on the training step named by
         RDSP_TORCH_PROFILE (0-based), whose kernel table goes to
-        /tmp/rdsp_torch_profile_stage<s>_rank<r>.txt."""
+        rdsp_torch_profile_stage<s>_rank<r>_<pid>.txt in the temporary directory."""
         if not hasattr(self, "_trace"):
             self._trace = _TraceWindow()
         if self._trace.before():  # which process is which stage, for reading the traces
@@ -385,20 +389,23 @@ class StageWorkerActor:
         finally:
             self._trace.after()
 
-    def _run_step_profiled(self, *args, **kwargs):
+    def _run_step_profiled(self, generation, ops, train, **kwargs):
         """One step, under the torch profiler when RDSP_TORCH_PROFILE names it."""
         at = os.environ.get("RDSP_TORCH_PROFILE")
         self._steps_run = getattr(self, "_steps_run", 0) + 1
         if self._steps_run == 2:  # after the first step, which compiles and fills the caches
             freeze_heap()
-        if at is None or self._steps_run - 1 != int(at):
-            return self._run_step(*args, **kwargs)
+        if train:
+            self._train_steps = getattr(self, "_train_steps", 0) + 1
+        if at is None or not train or self._train_steps - 1 != int(at):
+            return self._run_step(generation, ops, train, **kwargs)
         from torch.profiler import ProfilerActivity, profile
 
         with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA]) as prof:
-            out = self._run_step(*args, **kwargs)
+            out = self._run_step(generation, ops, train, **kwargs)
             torch.cuda.synchronize()
-        path = f"/tmp/rdsp_torch_profile_stage{self.stage}_rank{self.rank}.txt"
+        name = f"rdsp_torch_profile_stage{self.stage}_rank{self.rank}_{os.getpid()}.txt"
+        path = os.path.join(tempfile.gettempdir(), name)
         with open(path, "w") as f:
             f.write(
                 prof.key_averages().table(

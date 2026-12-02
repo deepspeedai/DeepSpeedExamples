@@ -328,17 +328,13 @@ def ds_config(args, lr: float | None = None) -> dict:
     conf = {
         "train_batch_size": args.rows * args.microbatches,
         "gradient_accumulation_steps": args.microbatches,
-        "bf16": {
-            "enabled": True,
-            **({"immediate_grad_update": False} if args.keep_bf16_grads else {}),
-        },
+        "bf16": {"enabled": True},
         # ZeRO's default 500M-element communication buckets cost ~2 GB each in
         # fp32; smaller buckets change how gradients are batched, not the math
         "zero_optimization": {
             "stage": args.zero,
             "reduce_bucket_size": int(5e7),
             "allgather_bucket_size": int(5e7),
-            **({"overlap_comm": True} if getattr(args, "overlap_comm", False) else {}),
         },
         "gradient_clipping": 0.0,
         # DeepSpeed's CPU Adam under optimizer offload, PyTorch's AdamW otherwise
@@ -559,12 +555,6 @@ def build_parser() -> argparse.ArgumentParser:
         "which needs a temporary as large as the fp32 master weights",
     )
     p.add_argument(
-        "--overlap-comm",
-        action="store_true",
-        help="ZeRO reduces each parameter's gradients over the data-parallel ranks while the "
-        "last microbatch's backward is still running, instead of after it",
-    )
-    p.add_argument(
         "--attn", default="sdpa", help="attention implementation (sdpa, flash_attention_2, ...)"
     )
     p.add_argument(
@@ -587,12 +577,6 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="train the input embedding and the output head as two matrices; "
         "needed when a tied pair would land on different stages",
-    )
-    p.add_argument(
-        "--keep-bf16-grads",
-        action="store_true",
-        help="keep DeepSpeed's per-parameter bf16 gradients (accumulated into "
-        "fp32 after each backward) instead of freeing each one as it lands",
     )
     p.add_argument(
         "--pad-per-microbatch",
@@ -623,33 +607,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="run the vision encoder on every GPU (rdsp.ColocatedVision)",
     )
     p.add_argument(
-        "--vision-per-microbatch",
-        action="store_true",
-        help="with --colocated-vision: encode and backpropagate images per "
-        "microbatch inside the pipeline (less memory, can be slower)",
-    )
-    p.add_argument(
-        "--vision-first-stage",
-        action="store_true",
-        help="with --colocated-vision: keep the encoder on the first stage's GPUs, each "
-        "encoding its own rows' images in batches (ColocatedVision.first_stage_only)",
-    )
-    p.add_argument(
-        "--vision-chunk",
-        type=int,
-        default=1,
-        help="with --vision-per-microbatch: microbatches whose images go through the "
-        "encoder in one call (ColocatedVision.encode_chunk)",
-    )
-    p.add_argument(
         "--vision-compile",
         action="store_true",
         help="with --colocated-vision: torch.compile the encoder's blocks",
-    )
-    p.add_argument(
-        "--vision-recompute",
-        action="store_true",
-        help="with --colocated-vision: recompute the encoder's blocks",
     )
     p.add_argument("--steps", type=int, default=10)
     p.add_argument("--lr", type=float, default=1e-5)
@@ -743,15 +703,7 @@ def main(argv=None):
             partition=partition,
             stage_overrides=tuple(args.stage),
             colocated_vision=(
-                rdsp.ColocatedVision(
-                    recompute=args.vision_recompute,
-                    compile=args.vision_compile,
-                    encode_per_microbatch=args.vision_per_microbatch,
-                    first_stage_only=args.vision_first_stage,
-                    encode_chunk=args.vision_chunk,
-                )
-                if args.colocated_vision
-                else None
+                rdsp.ColocatedVision(compile=args.vision_compile) if args.colocated_vision else None
             ),
             prefetch=args.prefetch,
         )

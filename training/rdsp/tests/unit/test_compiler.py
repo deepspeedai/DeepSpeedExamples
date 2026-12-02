@@ -13,7 +13,6 @@ from test_partition import ToyLM
 
 from ray_deepspeed_pipeline.compiler import lower, resolve_microbatches
 from ray_deepspeed_pipeline.config import (
-    ConnectionOverride,
     ExplicitCuts,
     PipelineConfig,
     StageOverride,
@@ -67,7 +66,6 @@ def test_simple_advanced_same_plan():
                 StageOverride(stage=0, num_gpus=1),
                 StageOverride(stage=1, num_gpus=1),
             ),
-            connection_overrides=(ConnectionOverride(source=0, dest=1),),
         ),
         DS,
     )
@@ -93,29 +91,6 @@ def test_heterogeneous_one_global_count():
     assert json.loads(plan.stages[0].ds_config_json)["zero_optimization"]["stage"] == 1
     # differing stage-local resources never fork the global microbatch count
     assert plan.global_microbatches == plan.schedule.global_microbatches == 4
-
-
-def test_unsupported_layout_rejected_before_ray():
-    with pytest.raises(ValidationError, match="layouts require 'identity'"):
-        lower(
-            ToyLM(),
-            simple_config(
-                connection_overrides=(
-                    ConnectionOverride(source=0, dest=1, conversion="replicate-to-shard"),
-                )
-            ),
-            DS,
-        )
-    with pytest.raises(ValidationError, match="adjacent"):
-        lower(
-            ToyLM(),
-            PipelineConfig(
-                stages=3,
-                partition=UniformTransformerBlocks(),
-                connection_overrides=(ConnectionOverride(source=2, dest=3),),
-            ),
-            DS,
-        )
 
 
 def test_duplicate_stage_override_rejected():

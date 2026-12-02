@@ -36,9 +36,8 @@ m16_setup() {  # the settings every matrix run shares, then two_node.sh's
 
 _m16_fetch() {  # _m16_fetch: node 2's copy of $LOG, next to it as $LOG.node2
   if [ -n "${DRY:-}" ]; then echo "fetch $LOG"; return 0; fi
-  . ~/env2.sh
-  scp -q -i "$HOME/key2.pem" -o StrictHostKeyChecking=no -o BatchMode=yes \
-    "ubuntu@$PRIV2:$LOG" "$LOG.node2" || true
+  . "$M16/../cluster/nodes.sh"
+  scp -q $SSH_OPTS "$NODE2:$LOG" "$LOG.node2" || true
 }
 
 m16_rdsp() {

@@ -11,7 +11,7 @@
 # <time>" to logs/<stage>/done.txt. DRY=1 lists what would run.
 # M16_TIMEOUT: seconds a run may take (default 2700 screen, 5400 final); past it the run's
 # processes are killed (limit.py), it is recorded with rc=124, the containers and torchrun on
-# both nodes are cleared (bench/cluster/both.sh --cleanup, where ~/env2.sh exists) and the queue
+# both nodes are cleared (bench/cluster/both.sh --cleanup, on a two-node pair) and the queue
 # goes on. M16_CONFIGS and M16_LOGS: another config list or log folder (tests).
 set -uo pipefail
 M16=$(cd "$(dirname "$0")" && pwd)
@@ -43,7 +43,7 @@ while IFS=$'\t' read -r -u 3 id model framework rstage command; do
   MODEL=Qwen3.5-$model LOG=$log STEPS=$steps python3 "$M16/limit.py" "$limit" \
     bash -c '. "$1/lib.sh" && eval "$2"' _ "$M16" "$command" > "$log.out" 2>&1 < /dev/null
   rc=$?
-  if [ $rc = 124 ] && [ -f "$HOME/env2.sh" ]; then
+  if [ $rc = 124 ] && { [ -n "${PRIV2:-}" ] || [ -f "${RDSP_NODES:-$HOME/rdsp_nodes.sh}" ]; }; then
     bash "$M16/../cluster/both.sh" --cleanup >> "$log.out" 2>&1
   fi
   read -r status seconds < <(python3 "$M16/table.py" --status "$log" "$framework" "$stage")

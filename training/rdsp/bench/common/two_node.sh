@@ -28,9 +28,8 @@ dataset.pad_to_max_length=true dist.distributed_timeout_minutes=60"
 MEG_TP1="model.sequence_parallel=false"
 MEG_RC="model.recompute_granularity=full model.recompute_method=uniform model.recompute_num_layers=1"
 # rdsp: the 27B runs' flags (bench/qwen35_27b/rdsp_pp8.sh) with the 2-byte
-# master. MOE_EXPERTS=hf (default): Hugging Face's grouped matmuls for the experts. Liger's fused
-# kernel (liger) took 350 s for the first step against 24 s (2026-10-18, PP8xDP2), compiling and
-# benchmarking its kernels; a stage waiting that long hits NCCL's 5-minute timeout.
+# master. MOE_EXPERTS=hf (default): Hugging Face's grouped matmuls for the experts. liger: Liger's
+# fused kernel, whose first step spends minutes compiling, long enough to hit NCCL's timeout.
 RDSP_COMMON="--seq ${SEQ:-2048} --pad-multiple 0 --lr 1e-5 --betas 0.9,0.95 --eps 1e-8 --weight-decay 0.0 \
 --grad-dtype bf16 --master-dtype remainder --fused-adam --optimizer-group-numel 250000000 \
 --loss token-mean --liger \
@@ -41,8 +40,6 @@ RECOMPUTE=${RECOMPUTE:-0}
 # node as before), as on a cluster without EFA or InfiniBand. Logs get "-tcp" after NAME.
 export NET=${NET:-efa}
 [ "$NET" = socket ] && export NAME="${NAME:-}-tcp"
-# ~/no_tcp: TCP runs switched off (a script already running skips them when it gets there)
-if [ "$NET" = socket ] && [ -f "$HOME/no_tcp" ]; then echo "TCP runs off (~/no_tcp)"; exit 0; fi
 
 bridge() {  # bridge <runs.sh case> <log name> [Bridge overrides...]: Bridge on both nodes
   local case=$1 name=$2 rc=0; shift 2

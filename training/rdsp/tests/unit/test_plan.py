@@ -26,7 +26,6 @@ def make_plan(microbatches=4):
             block_stop=i + 1,
             num_gpus=1,
             ds_config_json="{}",
-            process_group_tag=f"stage{i}",
         )
         for i in range(2)
     )

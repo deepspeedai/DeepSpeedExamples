@@ -6,19 +6,26 @@ Why split by depth: only activations cross a cut, once per microbatch, so it is 
 
 ## Design rules
 
-**Stock DeepSpeed and Ray.** DeepSpeed is pinned to one commit and installed unmodified; every stage calls `deepspeed.initialize()`. rdsp crosses into DeepSpeed internals in exactly three places, all in `deepspeed_adapter.py`:
+**Stock DeepSpeed and Ray.** DeepSpeed is pinned to one commit and installed unmodified; every stage calls `deepspeed.initialize()`. rdsp reaches into DeepSpeed internals in these places.
 
-- `_free_bf16_grads_after_accumulating` wraps one bf16 optimizer method on the instance to free each bf16 gradient once it's folded into fp32 (see Memory). It also does the fold itself, straight from bf16 into the fp32 buffer: one operation where DeepSpeed converts and then adds, with the same result.
+In `deepspeed_adapter.py`:
+- `_free_bf16_grads_after_accumulating` frees each bf16 gradient once it is added into the fp32 buffer (see Memory). It also does that add itself, straight from bf16 into fp32: one operation where DeepSpeed converts and then adds, with the same result.
 - `_master_in_model_weights` (the remainder master) points each ZeRO partition's master weights at the model's own bf16 partition, so no separate master copy is kept.
 - `reset()` clears two private ZeRO running sums that `zero_grad()` leaves behind, so a retried step doesn't add onto an abandoned one.
+- `_without_division_by_one` replaces the engine's division of every output gradient by the accumulation steps. A stage engine sets those to 1, and the division only made a copy of each gradient.
+- `_without_unused_grad_norm` skips the ZeRO-1/2 gradient norm and unscale when nothing clips or scales the loss. `get_global_grad_norm()` then returns 0.
 
-All three depend on the pinned commit (unit tests in `tests/unit/test_deepspeed_adapter_grads.py` and `tests/unit/test_remainder_master_engine.py`, the abandoned-step GPU test); a DeepSpeed upgrade has to re-run the GPU suite.
+In `fused_grad_accumulation.py` and `tp_input_grads.py`: both re-implement the forward of AutoTP's `LinearLayer` and `LinearAllreduce`. AutoTP is DeepSpeed's automatic tensor parallelism for Hugging Face models. The re-implementations let a matmul add its weight gradient straight into the stored gradient, and let layers that read one input share one all-reduce.
+
+All of these depend on the pinned commit (unit tests in `tests/unit/test_deepspeed_adapter_grads.py` and `tests/unit/test_remainder_master_engine.py`, the abandoned-step GPU test). A DeepSpeed upgrade has to re-run the GPU suite.
 
 **The driver never touches tensors.** The driver, meaning the user's process, holds no weights and never receives an activation or gradient. Autograd graphs can't leave their process, so whichever GPU ran a forward runs its backward, the loss is computed on the last stage (labels travel there), and only losses and statuses return to the driver.
 
-**The API doesn't pretend.**
-- `rdsp.initialize()` mirrors `deepspeed.initialize()`, but returns `None` for the optimizer: the real optimizers live in the actors, and a look-alike object whose changes do nothing would be worse.
-- `engine.forward/backward/step` raise and point at `train_batch()`: one step interleaves hundreds of operations across stages, so there's no single "the forward" for them to mean.
+**Light import.** `import ray_deepspeed_pipeline` imports neither Ray nor DeepSpeed. Only the stage actors do.
+
+**Where the API differs from DeepSpeed.**
+- `rdsp.initialize()` mirrors `deepspeed.initialize()` but returns `None` for the optimizer. The real optimizers live in the actors, so an optimizer object on the driver would change nothing.
+- `engine.forward/backward/step` raise and point at `train_batch()`. One step interleaves hundreds of operations across stages, so there is no single forward for them to run.
 
 ## Planning
 
@@ -38,6 +45,8 @@ With `weights=<HF checkpoint>`, the driver model is built empty and each stage r
 
 ## One training step
 
+Each stage runs a 1F1B schedule: after a few warm-up forwards, it alternates one forward and one backward microbatch.
+
 1. The driver takes exactly M `(inputs, labels)` entries. Too few raises `StepFailed` with nothing dispatched; extra entries stay in the iterator.
 2. Each GPU gets one Ray call: its stage's whole 1F1B op list for the step. Stage *s* of *N* runs `min(N−1−s, M)` warm-up forwards, then alternates.
 3. Forward: receive from the overlapping upstream ranks, assemble, `x.detach().requires_grad_()`, run the engine, send downstream asynchronously.
@@ -47,7 +56,7 @@ With `weights=<HF checkpoint>`, the driver model is built empty and each stage r
 
 Two NCCL groups span all ranks of all stages: `fwd` for activations and `bwd` for gradients. They sit next to each stage's own DeepSpeed world.
 
-An earlier design dispatched every forward and backward from the driver as a separate Ray call. At about 5 ms of Ray overhead per call, that overhead set the pace. The current path is checked against losses recorded from the old one (`test_losses_match_recorded_reference`).
+One Ray call per GPU per step keeps Ray off the critical path. Each Ray call costs about 5 ms, so a call per forward and backward would set the pace.
 
 **Failures.**
 - A failure before any apply raises `StepFailed`. Weights are unchanged, links are rebuilt, and on retry each rank discards leftovers (`reset()`) and rewinds its RNG, so the retry equals a clean step.
@@ -62,7 +71,7 @@ A stage can use several GPUs in four ways, each an ordinary DeepSpeed feature ru
 | DP (any ZeRO stage) | different rows |
 | TP (AutoTP) | the same rows, a slice of every weight matrix |
 | SP (Ulysses) | the same rows, a different stretch of the sequence (not for models with linear-attention layers, such as Qwen3.5) |
-| EP (AutoEP), optionally folded onto TP | different rows, some of the experts |
+| EP (AutoEP, DeepSpeed's automatic expert parallelism), optionally folded onto TP | different rows, some of the experts |
 
 **Boundaries.** A rank's cell is its block of rows (`rows / dp`) and of sequence (`seq / sp`); TP ranks share a cell. Each receiving rank asks for exactly the upstream pieces that overlap its cell and stitches them together. Only TP rank 0 of a cell sends, and nothing is gathered in one place. Gradients take the same routes in reverse, scaled by `dp_s / dp_(s+1)`: DeepSpeed averages over DP and sums over SP, so without the factor a stage learns at the wrong rate.
 
@@ -85,6 +94,16 @@ Two pieces sit outside AutoTP and split the way Megatron does:
 - **Vocabulary** (`vocab_parallel.py`): each TP rank keeps 1/tp of the embedding's and the output head's rows.
 - **Qwen3.5 linear attention** (`linear_attention_parallel.py`): each TP rank keeps 1/tp of the key heads and of the value heads that read them, with their projections, conv filter, `A_log` and `dt_bias`. The heads' recurrences are independent, so the only communication is a sum of `out_proj`'s output, a sum of the input gradient, and a sum of the shared gated norm's weight gradient. AutoTP's own rule for these projections (`colwise_gather_output`) would split the projections but leave every rank holding every head's conv filter and running every head's recurrence. A layer whose heads don't divide by TP stays whole.
 
+## Model coverage
+
+| Builder | Models | Validation |
+|---|---|---|
+| `HFModelStage` | Any HF model with a `config`: Llama, Mistral, Qwen2/3/3.5, Qwen3-MoE, Mixtral, Gemma 1–3, Phi-3, OLMo2, Granite, Cohere, StarCoder2, StableLM, DeepSeek-V3, GLM-4/4-MoE/5.3, GPT-2, GPT-NeoX, Falcon, Bloom, Mamba, Qwen3-VL, Qwen3.5-VL | Pipeline loss equals the unsplit model's on CPU (`tests/integration/test_hf_families.py`, `tests/integration/test_vl_pipeline.py`). Qwen3, Qwen3-MoE and Qwen3.5-VL validated on GPU. |
+| `CausalLMStage` | Llama, Qwen3, Qwen3-MoE | GPU-validated in every layout in [BENCHMARK_RESULTS.md](BENCHMARK_RESULTS.md#validated-layouts) |
+| `GenericSequentialStage` | Plain sequential models | CPU |
+
+Qwen3-VL injects vision features into its first decoder blocks, so its encoder can't be colocated and the first cut must come after those blocks.
+
 ## Vision encoder placement
 
 | Placement | How | Encoder runs on |
@@ -102,7 +121,7 @@ Two pieces sit outside AutoTP and split the way Megatron does:
 
 The encoder trains with a torch optimizer built from the DeepSpeed config, with fp32 master weights and optimizer state split over all ranks.
 
-- `encode_per_microbatch` encodes just ahead of the pipeline's need instead of all at the start, keeping graphs for about 2 × stages microbatches instead of the whole step.
+- `ColocatedVision(encode_per_microbatch=True)` encodes just ahead of the pipeline's need instead of all at the start, keeping graphs for about 2 × stages microbatches instead of the whole step.
 - Colocation only works for encoders whose output enters through the input embeddings (Qwen3.5). Qwen3-VL's deepstack feeds its first blocks, so it keeps the encoder on the first stage.
 - It matches the unsplit model, but on 32 GB GPUs it's slower than the first-stage placement (4B: 9.66 s vs 8.69 s).
 
@@ -121,7 +140,7 @@ ratio = Σ_images patches × (1 + 2 × patches × width / layer_params) / text t
 
 The second term in the sum is the encoder's attention over each image: about 4 × patches × width multiply-adds per patch, against 2 × layer_params for its matrix products. The denominator counts text tokens at each microbatch's padded length, not the configured maximum.
 
-The estimate takes milliseconds and runs no trial steps. It picks the fastest measured cut in both TP2×PP2×DP2 layouts and is one layer off under TP4 ([BENCHMARK_RESULTS.md](BENCHMARK_RESULTS.md)). It ignores communication and counts MoE experts in full. `ExplicitCuts` overrides it.
+The estimate takes milliseconds and runs no trial steps. It picks the fastest measured cut in both TP2×PP2×DP2 layouts and is one layer off under TP4 ([BENCHMARK_RESULTS.md](BENCHMARK_RESULTS.md#the-balanced-cut)). It ignores communication and counts MoE experts in full. `ExplicitCuts` overrides it.
 
 **Measured cuts.** `engine.measure_stages()` runs a few calibration steps with every stage timed and records each stage's busy time and peak memory. `BalancedTransformerBlocks(measured=...)` then re-cuts so the slowest stage is as fast as possible, keeping each stage within its GPU's memory. `train_vl.py --cuts measured` does both, at learning rate 0, before training starts. The 27B and 35B-A3B benchmark runs use it.
 
@@ -157,53 +176,59 @@ Each stage saves with DeepSpeed's own `save_checkpoint`, plus each rank's RNG st
 
 A test trains, saves and keeps training, then loads into a pipeline built from different random weights; its losses match bit for bit.
 
-## How we know it works
+## Profiling
+
+`RDSP_PROFILE=1` times each phase of a step per rank, `RDSP_TORCH_PROFILE` writes a torch profiler kernel table for one step, and `RDSP_NSIGHT_STEPS` limits an Nsight Systems capture to chosen steps. Details: [GETTING_STARTED.md](GETTING_STARTED.md#environment-variables).
+
+## Tests
 
 One yardstick at every level: the split model must produce the unsplit model's numbers.
 
-- **CPU suite** (about 630 tests). The full runtime runs on Ray with a stub engine:
-  - schedules and boundary routing;
-  - exact data consumption;
-  - the failure contract;
-  - checkpoint round trips;
-  - 25 HF families trained through `rdsp.initialize()` against the unsplit model;
-  - the import-time guarantee that `import ray_deepspeed_pipeline` pulls in neither Ray nor DeepSpeed.
-- **GPU suite.** Every supported layout in `src/ray_deepspeed_pipeline/support_matrix.py` with real DeepSpeed and NCCL, on fp32 tiny models. Each run checks:
-  - loss parity within 1e-4;
-  - per-parameter update parity;
-  - checkpoint resume;
-  - a killed rank recovering through `load_checkpoint()`.
+```bash
+pytest -q          # the CPU suite; GPU tests skip without GPUs
+ruff check .
+```
 
-**Why SGD, not Adam, in parity tests.** The first parity test used Adam, which normalizes away a uniformly wrong gradient scale: a stage receiving half its true gradient still trained identically, and a deliberately broken build passed. The tests now use SGD with momentum, and refuse to run unless each step moves the loss by at least 20× the tolerance. That stricter test found four real bugs, all fixed:
+**CPU suite.** The full runtime runs on Ray with a stub engine:
+- schedules and boundary routing;
+- exact data consumption;
+- the failure contract;
+- checkpoint round trips;
+- 25 HF families trained through `rdsp.initialize()` against the unsplit model;
+- the guarantee that `import ray_deepspeed_pipeline` pulls in neither Ray nor DeepSpeed.
+
+**GPU suite.** On a node with GPUs and DeepSpeed (`bench/setup_node.sh`), `pytest -q` also runs the GPU tests. They cover every layout in [BENCHMARK_RESULTS.md](BENCHMARK_RESULTS.md#validated-layouts) with real DeepSpeed and NCCL, on fp32 tiny models. Each run checks:
+- loss parity within 1e-4;
+- per-parameter update parity;
+- checkpoint resume;
+- a killed rank recovering through `load_checkpoint()`.
+
+To run only some GPU tests:
+
+```bash
+pytest -q tests/integration/test_two_stage_baseline.py tests/integration/test_checkpoint_gpu.py   # 2 GPUs
+pytest -q tests/integration/test_vl_layouts_gpu.py                                               # 4 GPUs
+pytest -q tests/integration/test_heterogeneous_pipeline.py                                       # up to 8 GPUs
+```
+
+**Why SGD, not Adam, in parity tests.** Adam normalizes away a uniformly wrong gradient scale: a stage receiving half its true gradient still trains identically. So the parity tests use SGD with momentum, and refuse to run unless each step moves the loss by at least 20× the tolerance. These tests found four bugs, all fixed:
 
 - Under ZeRO-1/2, DeepSpeed replaced instead of accumulating each microbatch's sharded gradient.
 - Qwen3's per-head q/k norms drifted across TP ranks.
 - The SP gradient scale was applied inverted.
 - AutoEP folding sent upstream one rank's partial gradient instead of the average.
 
-## Honest edges
+## Limitations
 
+- **Scale.** Benchmarked on one 8-GPU node and on two 8× H100 nodes. Two nodes (16 GPUs) is the most it has run on. The 32-GPU layout that combines all four stage kinds (DP with SP, TP, EP folded onto TP, TP with DP) has run only scaled down to one 8-GPU node.
+- **Schedule.** 1F1B only, without interleaved stages.
+- **No global gradient clipping.** DeepSpeed would clip each stage by its own norm, a different algorithm, so a nonzero `gradient_clipping` is rejected.
+- **Weights.** No parameters tied across stages.
 - **SP.**
   - Never on the last stage: its labels would straddle ranks.
   - Never on the first stage of a vision model: image positions need the whole sequence.
 - **TP and SP** can't share a stage (a DeepSpeed limitation).
-- **Placement.** One stage fits on one node, unless it needs more GPUs than a node has: then it spans nodes with each tensor-parallel group inside one node, and its checkpoints need storage those nodes share.
-- **Checkpoints.** Node-local: they survive actor loss, not node loss.
-- **No global gradient clipping.** DeepSpeed would clip each stage by its own norm, a different algorithm, so a nonzero `gradient_clipping` is rejected.
-- **Scale.** Two nodes (16 GPUs) is the most it has run on. The 32-GPU four-stage composed layout has run only in its one-node form.
-
-## Profiling
-
-- `RDSP_PROFILE=1` (or `train_vl.py --profile`) prints, per rank and step, the time in forward, backward, waiting on neighbours and the optimizer step. It synchronizes the GPU per reading, so steps run slower.
-- `RDSP_TORCH_PROFILE=<step>` (0-based) writes a torch profiler kernel table for that step to `/tmp/rdsp_torch_profile_stage<s>_rank<r>.txt`.
-
-## Running the tests
-
-```bash
-python demo.py           # CPU, ~30 s: pipeline vs unsplit losses side by side
-pytest -q                # CPU suite; GPU tests skip
-pytest -q tests/integration/test_two_stage_baseline.py tests/integration/test_checkpoint_gpu.py   # 2 GPUs
-pytest -q tests/integration/test_heterogeneous_pipeline.py                                       # up to 8 GPUs
-```
-
-The GPU tests need DeepSpeed installed (`bench/setup_node.sh`).
+- **Placement.** One stage fits on one node, unless it needs more GPUs than a node has. Then it spans nodes, with each tensor-parallel group inside one node.
+- **Checkpoints.** Node-local: they survive actor loss, not node loss. A stage that spans nodes needs storage those nodes share.
+- **Colocated vision.** It matches the unsplit model. On 32 GB GPUs it needs encoder recompute and is slower; on 80 GB H100s it was the fastest Qwen3.5-4B layout.
+- **Balanced cuts.** The cost model ignores communication and counts MoE experts in full, not by the active fraction. `ExplicitCuts` overrides it.

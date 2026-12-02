@@ -187,13 +187,6 @@ def qwen35_27b_cord_tp2pp2dp2() -> Trainer.Config:
     )
 
 
-def qwen35_27b_cord_tp2pp2dp2_rc() -> Trainer.Config:
-    """qwen35_27b_cord_tp2pp2dp2 with every block recomputed (FullAC)."""
-    config = qwen35_27b_cord_tp2pp2dp2()
-    config.activation_checkpoint = FullAC.Config()
-    return config
-
-
 def qwen35_27b_cord_tp2pp4() -> Trainer.Config:
     """TP2 x PP4, no data parallelism, as Bridge and rdsp ran this layout: 64 pipeline
     microbatches of one row, the vision encoder on stage 0, layers 16 | 17 | 16 | 15
@@ -211,13 +204,6 @@ def qwen35_27b_cord_tp2pp4() -> Trainer.Config:
         ),
         data_parallel=1,
     )
-
-
-def qwen35_27b_cord_tp2pp4_rc() -> Trainer.Config:
-    """qwen35_27b_cord_tp2pp4 with every block recomputed (FullAC)."""
-    config = qwen35_27b_cord_tp2pp4()
-    config.activation_checkpoint = FullAC.Config()
-    return config
 
 
 def qwen35_27b_cord_fsdp8() -> Trainer.Config:
@@ -381,27 +367,6 @@ def qwen35_27b_cord_fsdp16_rc_bf16() -> Trainer.Config:
     return _bf16_reduce(qwen35_27b_cord_fsdp16_rc())
 
 
-def qwen35_35b_a3b_cord_fsdp8_ep8_rc_bf16() -> Trainer.Config:
-    """Qwen3.5-35B-A3B on one node: FSDP over 8 GPUs with expert parallelism 8 (32 experts per
-    GPU), every block recomputed, gradients reduced in bf16, no router load-balancing loss
-    (ROWS=64). TorchTitan keeps fp32 weights and Adam moments: ~16 bytes a parameter, about
-    70 GB a GPU before activations, so this is a fit check."""
-    config = _without_router_balancing_loss(
-        _with_layout(
-            qwen35_27b_cord_tp4pp2(),
-            ParallelismConfig(
-                data_parallel_shard_degree=8,
-                tensor_parallel_degree=1,
-                expert_parallel_degree=8,
-            ),
-            data_parallel=8,
-            flavor="35B-A3B",
-        )
-    )
-    config.activation_checkpoint = FullAC.Config()
-    return _bf16_reduce(config)
-
-
 # rdsp's measured cut of the 27B over 8 pipeline stages (decoder layers per stage), given to
 # TorchTitan and Megatron-Bridge alike
 PP8_CUT_27B = (1, 9, 10, 9, 9, 9, 10, 7)
@@ -454,30 +419,6 @@ def qwen35_27b_cord_pp8_rc() -> Trainer.Config:
     )
     config.activation_checkpoint = FullAC.Config()
     return _from_dcp(_bf16_reduce(config))
-
-
-def qwen35_27b_cord_pp8dp2_rc() -> Trainer.Config:
-    """Two nodes (ROWS=128): PP8 x FSDP over 2 copies, 64 microbatches of one row per copy,
-    otherwise as qwen35_27b_cord_pp8_rc."""
-    config = _with_layout(
-        qwen35_27b_cord_tp4pp2(),
-        ParallelismConfig(
-            data_parallel_shard_degree=2,
-            tensor_parallel_degree=1,
-            pipeline_parallel_degree=8,
-            pipeline_parallel_schedule="1F1B",
-            num_pp_microbatches=ROWS_PER_STEP // 2,
-            pipeline_parallel_module_fqns_per_model_part=_module_split(PP8_CUT_27B),
-        ),
-        data_parallel=2,
-    )
-    config.activation_checkpoint = FullAC.Config()
-    return _from_dcp(_bf16_reduce(config))
-
-
-def qwen35_35b_a3b_cord_fsdp16_bf16() -> Trainer.Config:
-    """qwen35_35b_a3b_cord_fsdp16 with gradients reduced in bf16."""
-    return _bf16_reduce(qwen35_35b_a3b_cord_fsdp16())
 
 
 def _qwen35_9b_16gpu(shard: int, tp: int, replicate: int = 1, **parallel) -> Trainer.Config:

@@ -9,9 +9,10 @@ __pycache__/
 dist/
 build/
 
-# what the bench/ scripts write when they run stays local: each experiment's logs/ folder (logs,
-# profiles, prep output, the result notes kept beside them)
-bench/*/logs/
+# what the bench/ scripts write when they run stays local: logs, profiles, prep output
+bench/**/logs*/
+*.log
+*.out
 *.sqlite
 *.nsys-rep
 *.qdrep

@@ -4,11 +4,11 @@
 # ray_cluster.sh <up|down> <node 1 private IP> <node 2 private IP>, on node 1: the 2-node Ray
 # cluster, head on node 1 and a worker on node 2, both raylets started with efa_env.sh so
 # every rdsp actor's NCCL uses EFA. A driver on node 1 joins it with RAY_ADDRESS=auto.
-# Node 2 is reached with ~/key2.pem.
+# Node 2 is reached as nodes.sh says.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 ACTION=$1 PRIV1=$2 PRIV2=$3
-SSH2="ssh -i $HOME/key2.pem -o StrictHostKeyChecking=no ubuntu@$PRIV2"
+. "$HERE/nodes.sh"
 START=". ~/venv/bin/activate; . $HERE/efa_env.sh; ray start --disable-usage-stats --num-gpus 8"
 stop() {
   $SSH2 ". ~/venv/bin/activate; ray stop --force" < /dev/null > /dev/null 2>&1 || true

@@ -362,6 +362,9 @@ def place_stage(num_gpus: int, strategy: str, target: str | None, *, hard: bool,
             return pg
         except GetTimeoutError:
             ray.util.remove_placement_group(pg)
+        except Exception:
+            ray.util.remove_placement_group(pg)
+            raise
     pg = placement_group(bundles, strategy=strategy, _soft_target_node_id=target)
     try:
         ray.get(pg.ready(), timeout=timeout)
@@ -436,7 +439,7 @@ def create_stage_clients(
     if planned:
         prefer_nodes = fill_nodes_in_order([s.num_gpus for s in plan.stages], nodes)
 
-    clients = []
+    clients, groups = [], []  # groups: every placement group made, released on failure
     n_stages = len(plan.stages)
     # chosen from the model itself, so rdsp.initialize() (which passes no
     # builder) and recovery rebuilds get the right one too
@@ -481,15 +484,12 @@ def create_stage_clients(
                         f"stage {spec.index}: cannot place {spec.num_gpus} GPUs "
                         f"({strategy}) in this Ray cluster: {e}"
                     ) from e
+                groups.append(pg)
                 if spans:
                     table = ray.util.placement_group_table(pg)["bundles_to_node_id"]
-                    try:
-                        bundle_of_rank = bundles_in_rank_order(
-                            table, [node for node, _ in nodes], spec.tp * spec.sp
-                        )
-                    except ValidationError:
-                        ray.util.remove_placement_group(pg)
-                        raise
+                    bundle_of_rank = bundles_in_rank_order(
+                        table, [node for node, _ in nodes], spec.tp * spec.sp
+                    )
             module_ref = ray.put(module)
             actors = []
             for rank in range(spec.num_gpus):
@@ -541,5 +541,10 @@ def create_stage_clients(
     except Exception:
         for client in clients:
             client.shutdown()
+        for pg in groups:  # also the stage that failed before it had a client
+            try:
+                ray.util.remove_placement_group(pg)
+            except Exception:
+                pass
         raise
     return clients

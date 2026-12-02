@@ -9,9 +9,8 @@
 # Idempotent like the 35B prep. Logs in logs/prep/.
 set -uo pipefail   # no -e: each step checks its own exit code and reports which one failed
 RDSP=~/rdsp
-. ~/env2.sh
+. "$RDSP/bench/cluster/nodes.sh"
 LOGS=$RDSP/bench/qwen35_27b/logs/prep; mkdir -p "$LOGS"
-SSH2="ssh -i $HOME/key2.pem -o StrictHostKeyChecking=no -o BatchMode=yes ubuntu@$PRIV2"
 mark() { echo "=== $* $(date -u +%H:%M:%S)"; }
 step() { echo "--- $* $(date -u +%H:%M:%S)"; }
 
@@ -49,9 +48,9 @@ if [ ! -f "$HOME/mimo/cord_steps-$MODEL/stats.json" ]; then
   mv "$LOGS/export.log" "$LOGS/export27b.log" 2>/dev/null
   [ $rc = 0 ] && [ -f "$HOME/mimo/cord_steps-$MODEL/stats.json" ] || { mark "PREP FAILED 27B export exit $rc"; exit 1; }
 fi
-cat "$HOME/mimo/cord_steps-$MODEL/stats.json"; echo   # 65,003 real tokens a step on 2026-10-17
+cat "$HOME/mimo/cord_steps-$MODEL/stats.json"; echo
 $SSH2 "mkdir -p ~/mimo" < /dev/null
-rsync -a -e "ssh -i $HOME/key2.pem -o StrictHostKeyChecking=no" "$HOME/mimo/cord_steps-$MODEL/" \
-  "ubuntu@$PRIV2:mimo/cord_steps-$MODEL/" || { mark "PREP FAILED copy 27B rows to node 2"; exit 1; }
+rsync -a -e "ssh $SSH_OPTS" "$HOME/mimo/cord_steps-$MODEL/" \
+  "$NODE2:mimo/cord_steps-$MODEL/" || { mark "PREP FAILED copy 27B rows to node 2"; exit 1; }
 step "END 27B convert and export"
 mark "PREP DONE"

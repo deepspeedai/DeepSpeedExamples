@@ -12,8 +12,8 @@ command -v uv || curl -LsSf https://astral.sh/uv/install.sh | sh
 export PATH=$HOME/.local/bin:$PATH
 uv venv -p 3.12 ~/venv
 . ~/venv/bin/activate
-# Versions as installed for the October runs (2B, 4B, 27B one node, 35B). The 9B MegatronMIMO
-# runs' node had ray 2.60.0, flash-linear-attention 0.6.0 and liger-kernel 0.8.5 instead.
+# The versions the results were measured with (the 9B MegatronMIMO node had ray 2.60.0,
+# flash-linear-attention 0.6.0 and liger-kernel 0.8.5).
 uv pip install "torch==2.13.0" "torchvision==0.28.0" "transformers==5.17.0" "ray==2.59.0" \
     cloudpickle "accelerate==1.15.0" safetensors datasets pillow ninja packaging numpy pytest
 CUDA_HOME=/usr/local/cuda-$(python -c "import torch; print(torch.version.cuda)")

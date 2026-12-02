@@ -353,6 +353,27 @@ def test_a_retry_under_prefetch_keeps_the_step_read_ahead():
     assert workers[0].last_inputs == ["x4", "x5"]
 
 
+def test_a_step_that_cannot_be_prepared_ahead_is_retried_with_its_entries():
+    coord, workers = build_prefetching()
+    data = iter([(f"x{k}", f"y{k}") for k in range(8)])
+    calls, real = [], workers[1].prepare
+
+    def fails_on_the_read_ahead(**payload):
+        calls.append(1)
+        if len(calls) == 2:  # the reader preparing x2, x3 during the first step
+            raise ValueError("cannot split the rows")
+        return real(**payload)
+
+    workers[1].prepare = fails_on_the_read_ahead
+    coord.train_batch(data)
+    with pytest.raises(StepFailed, match="ahead"):
+        coord.train_batch(data)
+    coord.train_batch(data)
+    assert workers[0].last_inputs == ["x2", "x3"], "the failed step's entries are not skipped"
+    coord.train_batch(data)
+    assert workers[0].last_inputs == ["x4", "x5"]
+
+
 def test_eval_batch_takes_its_own_iterator_beside_the_engines_loader():
     from torch.utils.data import DataLoader
 

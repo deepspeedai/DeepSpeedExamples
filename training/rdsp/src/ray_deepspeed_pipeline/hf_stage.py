@@ -541,3 +541,25 @@ def load_meta_parameters(stage: nn.Module, weights_dir: str | None) -> None:
                 stage.get_submodule(module_name)._parameters[leaf] = nn.Parameter(
                     value, requires_grad=param.requires_grad
                 )
+    if isinstance(stage, HFModelStage):
+        _tie_embeddings(stage.model)
+
+
+def ties_embeddings(model: nn.Module) -> bool:
+    """Whether the model's config shares one weight between the input embedding and the
+    output head (tie_word_embeddings, on the text config where there is one)."""
+    config = getattr(model, "config", None)
+    text = config.get_text_config() if hasattr(config, "get_text_config") else config
+    return bool(getattr(text, "tie_word_embeddings", False))
+
+
+def _tie_embeddings(model: nn.Module) -> None:
+    """Share the input embedding's weight with the output head when the config ties them and
+    this stage holds both. A model built under init_empty_weights is not tied, and loading
+    fills the head from the embedding's tensor as a copy of its own."""
+    if not ties_embeddings(model):
+        return
+    embedding, head = model.get_input_embeddings(), model.get_output_embeddings()
+    if head is None or isinstance(embedding, _Unowned) or isinstance(head, _Unowned):
+        return
+    head.weight = embedding.weight

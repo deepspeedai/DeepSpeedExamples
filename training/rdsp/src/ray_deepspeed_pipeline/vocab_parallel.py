@@ -112,11 +112,14 @@ def _softmax_minus_target(logits, target, start, group, ignore_index):
 
 def _whole_vocabulary(logits, target, ignore_index, grad):
     """The same for logits holding the whole vocabulary, with PyTorch's log-softmax kernel: the
-    per-token loss, and softmax minus one-hot written into `grad` (the logits' dtype)."""
+    per-token loss, and softmax minus one-hot written into `grad` (the logits' dtype; None:
+    the loss only)."""
     x = torch.log_softmax(logits.float(), dim=-1)
     counted = (target != ignore_index).unsqueeze(-1)
     index = target.clamp(min=0).unsqueeze(-1)
     loss = -x.gather(-1, index).squeeze(-1) * counted.squeeze(-1)
+    if grad is None:
+        return loss
     x.exp_().scatter_add_(-1, index, torch.full_like(x[..., :1], -1.0))
     torch.mul(x, counted, out=grad)
     return loss
@@ -137,14 +140,15 @@ class _ShardedCrossEntropy(torch.autograd.Function):
             ctx.save_for_backward(grad.to(logits.dtype))
             return loss
         # (rows, positions, vocabulary), row by row: each row's positions are contiguous
-        grad, losses = torch.empty_like(logits), []
-        for row, row_target, row_grad in zip(logits, target, grad, strict=True):
+        grad = torch.empty_like(logits) if ctx.needs_input_grad[0] else None  # None: eval
+        losses = []
+        for r, (row, row_target) in enumerate(zip(logits, target, strict=True)):
             for i in range(0, len(row), _LOSS_CHUNK):
                 span = slice(i, i + _LOSS_CHUNK)
-                losses.append(
-                    _whole_vocabulary(row[span], row_target[span], ignore_index, row_grad[span])
-                )
-        ctx.save_for_backward(grad)
+                out = None if grad is None else grad[r, span]
+                losses.append(_whole_vocabulary(row[span], row_target[span], ignore_index, out))
+        if grad is not None:
+            ctx.save_for_backward(grad)
         return torch.cat(losses).view(target.shape)
 
     @staticmethod

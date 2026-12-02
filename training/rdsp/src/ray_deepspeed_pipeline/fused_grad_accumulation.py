@@ -23,6 +23,7 @@ import torch
 import torch.nn as nn
 
 from ray_deepspeed_pipeline.tp_input_grads import GradAccumulation, add_weight_grad, flag
+from ray_deepspeed_pipeline.vision import ENCODER_NAMES
 
 __all__ = ["GradAccumulation", "fuse_linear_grads"]
 
@@ -130,7 +131,7 @@ def fuse_linear_grads(root: nn.Module, state: GradAccumulation) -> list[str]:
     done = []
     for name, layer in root.named_modules():
         weight = getattr(layer, "weight", None)
-        if "visual" in name.split(".") or not getattr(weight, "requires_grad", False):
+        if set(name.split(".")) & set(ENCODER_NAMES) or not getattr(weight, "requires_grad", False):
             continue
         if type(layer) is nn.Linear:
             layer.forward = functools.partial(_forward, layer, state)

@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
 # DeepSpeed Team
-# prep.sh [9B] [27B], on node 1 of a pair with ~/env2.sh and ~/key2.pem in place: both nodes
+# prep.sh [9B] [27B], on node 1 of a pair (node 2 reached as bench/cluster/nodes.sh says): both nodes
 # ready for the 16-GPU matrix on Qwen3.5-35B-A3B and the dense models named.
 #   1. bench/qwen35_35b/prep.sh: environments, NeMo container, TorchTitan, 35B weights, Bridge's
 #      35B checkpoint, its rows at 128 a step, NCCL check over both nodes, the Ray cluster; the
@@ -12,16 +12,15 @@
 # bench/matrix16/logs/prep/; "=== PREP DONE" or "=== PREP FAILED <step>" at the end.
 set -uo pipefail   # no -e: each step checks its own exit code and says which one failed
 RDSP=~/rdsp
-. ~/env2.sh
+. "$RDSP/bench/cluster/nodes.sh"
 LOGS=$RDSP/bench/matrix16/logs/prep; mkdir -p "$LOGS"
-SSH2="ssh -i $HOME/key2.pem -o StrictHostKeyChecking=no -o BatchMode=yes ubuntu@$PRIV2"
-RSYNC2="rsync -a -e 'ssh -i $HOME/key2.pem -o StrictHostKeyChecking=no'"
+RSYNC2="rsync -a -e 'ssh $SSH_OPTS'"
 mark() { echo "=== $* $(date -u +%H:%M:%S)"; }
 step() { echo "--- $* $(date -u +%H:%M:%S)"; }
 fail() { mark "PREP FAILED $*"; exit 1; }
 copy2() {  # copy2 <dir under ~/mimo>: the same directory on node 2
   $SSH2 "mkdir -p ~/mimo/$(dirname "$1")" < /dev/null
-  eval "$RSYNC2" "$HOME/mimo/$1/" "ubuntu@$PRIV2:mimo/$1/"
+  eval "$RSYNC2" "$HOME/mimo/$1/" "$NODE2:mimo/$1/"
 }
 
 step "START 35B prep"

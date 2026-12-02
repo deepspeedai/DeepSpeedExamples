@@ -9,7 +9,6 @@ import pytest
 
 import ray_deepspeed_pipeline as rdsp
 from ray_deepspeed_pipeline.config import (
-    ConnectionOverride,
     ExplicitCuts,
     PipelineConfig,
     StageOverride,
@@ -26,7 +25,6 @@ def test_schema_fields_frozen():
         "schedule",
         "microbatches",
         "stage_overrides",
-        "connection_overrides",
         "colocated_vision",
         "prefetch",
     ]
@@ -53,11 +51,6 @@ def test_schema_fields_frozen():
             partition=UniformTransformerBlocks(),
             stage_overrides=(StageOverride(stage=0, num_gpus=0),),
         ),
-        dict(
-            stages=2,
-            partition=UniformTransformerBlocks(),
-            connection_overrides=("not-an-override",),
-        ),
     ],
 )
 def test_invalid_configs_rejected(kwargs):
@@ -67,12 +60,6 @@ def test_invalid_configs_rejected(kwargs):
 
 def test_explicit_cuts_normalizes_to_tuple():
     assert ExplicitCuts(cuts=[2, 4]).cuts == (2, 4)
-
-
-def test_connection_override_defaults():
-    c = ConnectionOverride(source=0, dest=1)
-    assert c.conversion is None  # None: derived from layouts
-    assert [f.name for f in dataclasses.fields(c)] == ["source", "dest", "conversion"]
 
 
 def test_deepspeed_config_path_is_loaded(tmp_path, monkeypatch, tiny_model):

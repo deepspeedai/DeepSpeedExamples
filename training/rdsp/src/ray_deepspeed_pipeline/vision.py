@@ -27,18 +27,18 @@ from ray_deepspeed_pipeline.boundary import Grid, rank_coords
 from ray_deepspeed_pipeline.errors import StepFailed, ValidationError
 
 # attribute names Hugging Face vision-language models give their vision encoder
-_ENCODER_NAMES = ("visual", "vision_tower", "vision_model")
+ENCODER_NAMES = ("visual", "vision_tower", "vision_model")
 
 
 def find_vision_encoder(model: nn.Module) -> str:
     """Module path of the model's vision encoder (e.g. "model.visual")."""
     for name, module in model.named_modules():
         has_params = next(module.parameters(), None) is not None
-        if name.rsplit(".", 1)[-1] in _ENCODER_NAMES and has_params:
+        if name.rsplit(".", 1)[-1] in ENCODER_NAMES and has_params:
             return name
     raise ValidationError(
         f"{type(model).__name__} has no vision encoder (a module named one of "
-        f"{_ENCODER_NAMES}); colocated vision needs one"
+        f"{ENCODER_NAMES}); colocated vision needs one"
     )
 
 
@@ -226,7 +226,7 @@ def _optimizer(params, ds_config: dict):
     """The DeepSpeed config's optimizer as a torch optimizer (Adam, AdamW or
     SGD; DeepSpeed's Adam is AdamW unless adam_w_mode is off), plus its LR
     scheduler as DeepSpeed would build it."""
-    opt = ds_config.get("optimizer", {})
+    opt = ds_config.get("optimizer") or {}
     kind, args = opt.get("type", "AdamW"), dict(opt.get("params", {}))
     if kind.lower() not in VISION_OPTIMIZERS or args.pop("adam_w_mode", True) is False:
         raise ValidationError(f"colocated vision supports Adam, AdamW or SGD, got {kind!r}")
@@ -267,7 +267,7 @@ class ColocatedVisionEngine:
     def __init__(self, tower: VisionTower, ds_config: dict, device: torch.device):
         self.tower = tower.to(device)
         self.device = device
-        bf16 = ds_config.get("bf16", {}).get("enabled", False)
+        bf16 = (ds_config.get("bf16") or {}).get("enabled", False)
         self.autocast = torch.bfloat16 if bf16 else None
         self._config = ds_config
         self._params = [p for p in self.tower.module.parameters() if p.requires_grad]

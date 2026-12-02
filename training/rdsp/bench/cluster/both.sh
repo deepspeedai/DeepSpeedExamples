@@ -8,13 +8,12 @@
 # node 2 gets only the command. Node 2 runs it from ~/rdsp too, its output in ~/both-<time>.log
 # there. Exits with node 1's code, or 1 if node 1 passed and node 2 failed.
 # Fail fast: once either node's command ends, the other gets GRACE seconds (default 120) to end
-# too, then its containers and torchrun are killed (otherwise a crash on one node leaves the other
+# too, then its NeMo containers and torchrun are killed (otherwise a crash on one node leaves the other
 # waiting in NCCL or the rendezvous until the run's own timeout).
-# both.sh --cleanup: kill every container and torchrun on both nodes.
+# both.sh --cleanup: kill the NeMo containers and torchrun on both nodes. Node 2: nodes.sh.
 set -uo pipefail
-. ~/env2.sh
-SSH2="ssh -i $HOME/key2.pem -o StrictHostKeyChecking=no -o BatchMode=yes ubuntu@$PRIV2"
-KILL="sudo docker ps -q | xargs -r sudo docker kill >/dev/null 2>&1; pkill -f '[t]orch.distributed.run' ; pkill -f '[t]orchrun' ; true"
+. "$(dirname "$0")/nodes.sh"
+KILL="sudo docker ps -q --filter ancestor=nvcr.io/nvidia/nemo:26.08 | xargs -r sudo docker kill >/dev/null 2>&1; pkill -f '[t]orch.distributed.run' ; pkill -f '[t]orchrun' ; true"
 if [ "${1:-}" = --cleanup ]; then
   $SSH2 "$KILL" < /dev/null; bash -c "$KILL"; exit 0
 fi

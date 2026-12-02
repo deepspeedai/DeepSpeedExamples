@@ -5,7 +5,6 @@ from ray_deepspeed_pipeline.api import initialize
 from ray_deepspeed_pipeline.config import (
     BalancedTransformerBlocks,
     ColocatedVision,
-    ConnectionOverride,
     ExplicitCuts,
     MeasuredStages,
     PipelineConfig,
@@ -20,7 +19,6 @@ __all__ = [
     "initialize",
     "PipelineConfig",
     "StageOverride",
-    "ConnectionOverride",
     "RayPipelineEngine",
     "UniformTransformerBlocks",
     "ExplicitCuts",

@@ -12,8 +12,8 @@ class ValidationError(RdspError):
     """A public argument failed validation before any actor work."""
 
 
-class UnsupportedInV1(ValidationError):
-    """A deepspeed.initialize() argument form this package rejects (e.g. a
+class UnsupportedFeature(ValidationError):
+    """A deepspeed.initialize() argument form rdsp does not run (e.g. a
     preconstructed optimizer)."""
 
 

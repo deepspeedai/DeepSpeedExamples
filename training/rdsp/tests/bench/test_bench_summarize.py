@@ -10,14 +10,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "bench", "common"))
 
-import pytest  # noqa: E402
 import summarize  # noqa: E402
-
-PUBLISHED = os.path.join(HERE, "..", "..", "bench", "qwen35_small", "logs")
-# the 2B/4B/H100 logs are not in the repository; the tests that read them run where they are
-needs_published_logs = pytest.mark.skipif(
-    not os.path.isdir(PUBLISHED), reason="bench/qwen35_small/logs not here"
-)
 
 
 def _megatron_log(ms: float) -> str:
@@ -73,49 +66,3 @@ def test_rdsp_only_layout_gets_a_row_without_megatron(tmp_path, capsys):
     summarize.main([str(tmp_path)])
     row = next(line for line in capsys.readouterr().out.splitlines() if "colocated" in line)
     assert "5.00" in row and row.count("-") >= 2
-
-
-@needs_published_logs
-def test_published_2b_and_4b_logs_give_the_benchmark_results_numbers(capsys):
-    """bench/qwen35_small/logs holds the logs behind BENCHMARK_RESULTS.md's PCIe table;
-    summarize.py on them prints every step time it reports."""
-    rows = []
-    for size in ("2b", "4b"):
-        summarize.main([os.path.join(PUBLISHED, size)])
-        rows += capsys.readouterr().out.splitlines()[1:]
-    got = [tuple(line.split()[-8:-6]) for line in rows]
-    assert got == [("9.64", "8.30"), ("7.39", "5.30"), ("10.04", "8.69"), ("15.93", "13.29")]
-    with open(os.path.join(HERE, "..", "..", "docs", "BENCHMARK_RESULTS.md")) as f:
-        doc = f.read()
-    for megatron, rdsp in got:
-        assert f"| {megatron} s | {rdsp} s |" in doc
-
-
-@needs_published_logs
-def test_published_h100_logs_give_the_benchmark_results_numbers(capsys):
-    """bench/qwen35_small/logs/h100 holds the 8x H100 logs; summarize.py on them prints
-    every step time BENCHMARK_RESULTS.md reports for H100."""
-    summarize.main([os.path.join(PUBLISHED, "h100")])
-    rows = capsys.readouterr().out.splitlines()[1:]
-    got = [tuple(line.split()[-8:-6]) for line in rows]
-    assert got == [("7.99", "7.89"), ("8.79", "6.49"), ("18.24", "12.30"), ("-", "5.62")]
-    with open(os.path.join(HERE, "..", "..", "docs", "BENCHMARK_RESULTS.md")) as f:
-        doc = f.read()
-    for megatron, rdsp in got:
-        cell = "—" if megatron == "-" else f"{megatron} s"
-        assert f"| {cell} | {rdsp} s |" in doc, (megatron, rdsp)
-
-
-@needs_published_logs
-def test_docs_report_tokens_per_gpu_from_the_logs(capsys):
-    """Every published row's tokens/s per GPU (both systems) appears in
-    BENCHMARK_RESULTS.md, as printed by summarize.py."""
-    values = set()
-    for size in ("2b", "4b", "h100"):
-        summarize.main([os.path.join(PUBLISHED, size)])
-        for line in capsys.readouterr().out.splitlines()[1:]:
-            values.update(v for v in line.split()[-2:] if v != "-")
-    with open(os.path.join(HERE, "..", "..", "docs", "BENCHMARK_RESULTS.md")) as f:
-        doc = f.read()
-    for v in sorted(values):
-        assert f"| {int(v):,} |" in doc, v

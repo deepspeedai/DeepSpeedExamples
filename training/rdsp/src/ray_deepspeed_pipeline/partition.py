@@ -387,17 +387,18 @@ def partition_parameters(
         else:
             raise ValidationError(
                 f"parameter {name} is interleaved with the block list; "
-                f"v1 supports strictly sequential layouts only"
+                f"rdsp supports strictly sequential layouts only"
             )
         assignment[name] = stage
         by_id.setdefault(id(param), []).append(name)
 
+    _check_declared_tie(model, named, assignment)
     for names in by_id.values():
         stage_set = {assignment[n] for n in names}
         if len(stage_set) > 1:
             raise ValidationError(
                 f"tied parameters {names} land on stages {sorted(stage_set)}: "
-                f"cross-stage tied parameters are unsupported in v1 — untie "
+                f"cross-stage tied parameters are unsupported: untie "
                 f"them (e.g. tie_word_embeddings=False) or change the partition"
             )
 
@@ -410,6 +411,27 @@ def partition_parameters(
         )
         for s in range(stages)
     )
+
+
+def _check_declared_tie(model: nn.Module, named: list, assignment: dict) -> None:
+    """Reject a model whose config ties the input embedding to the output head when the two
+    land on different stages: a skeleton built under init_empty_weights holds them as two
+    meta tensors, so the identity check below cannot see the tie, and each stage would
+    train its own copy."""
+    from ray_deepspeed_pipeline.hf_stage import ties_embeddings  # imports this module
+
+    if not hasattr(model, "get_input_embeddings") or not ties_embeddings(model):
+        return
+    embedding, head = model.get_input_embeddings(), model.get_output_embeddings()
+    if head is None or getattr(embedding, "weight", None) is None:
+        return
+    where = {id(p): assignment[n] for n, p in named if n in assignment}
+    stages = {where.get(id(embedding.weight)), where.get(id(head.weight))}
+    if None not in stages and len(stages) > 1:
+        raise ValidationError(
+            f"the config ties the input embedding to the output head, which land on stages "
+            f"{sorted(stages)}; set tie_word_embeddings=False (untie them) or change the partition"
+        )
 
 
 class GenericSequentialStage(nn.Module):
@@ -563,6 +585,12 @@ def build_causal_lm_stage(
         head=copy.deepcopy(model.lm_head) if any(n.startswith("lm_head.") for n in names) else None,
         rotary=copy.deepcopy(parent.rotary_emb),
     )
+    if (
+        stage.emb is not None
+        and stage.head is not None
+        and (model.lm_head.weight is parent.embed_tokens.weight)
+    ):  # copied apart above: one weight again, as in the model
+        stage.head.weight = stage.emb.weight
     attach_tp_plan(stage, getattr(getattr(model, "config", None), "base_model_tp_plan", None))
     # attention implementation, head counts and MoE routing for the engine.
     # Not named `config`: DeepSpeed would prefer HF's unfiltered TP plan.

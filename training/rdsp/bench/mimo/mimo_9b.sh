@@ -10,17 +10,6 @@
 #   sweep <layout>       MegatronMIMO, 15 steps          -> logs/sweep/<layout>.log
 #   best <language>      the fastest vision layout for that language grid (median of
 #                        steps 6-15, MIMO), counting the 1-GPU vision run from its 50-step log
-#   pyspy <layout>       20 steps each, untraced; 40 s of wall-clock Python stacks from every
-#                        GPU process once steady (py-spy, 25 Hz) -> logs/<layout>/profiles/pyspy-*.txt;
-#                        also records each system's launch-to-steady time for nsys
-#   nsys <layout>        20 steps each under Nsight Systems, a window from that steady time
-#                        -> logs/<layout>/profiles/{mimo,rdsp}.nsys-rep and .sqlite
-#   backtrace <layout>   rdsp only, 12 steps under Nsight Systems with the call stack of every
-#                        kernel launch (names the autograd node or Python line behind each GPU
-#                        operation); needs the pyspy step's steady time
-#                        -> logs/<layout>/profiles/rdsp-bt.nsys-rep and .sqlite
-# Profiled runs are diagnosis: their step times are not the results. TAG (e.g. -nov11) suffixes
-# the profiles directory and the profiled runs' logs, so a later run keeps the earlier files.
 #
 # Layout name: 9b_<vision>_<language>. Language on ranks 0-3, the vision encoder after it.
 #   vision:   v1 (1 GPU), vtp2, vtp4, vdp2, vtp2dp2
@@ -75,22 +64,6 @@ rdsp_run() {  # rdsp_run <layout> <steps> <log name> [profiler prefix...]
      --prefetch --sharded-loss --drop-padding-mask) 2>&1 | tee "$L/$layout/$name.log"
 }
 
-sample() {  # sample <out dir> <system> <pids...>: 40 s of wall-clock Python stacks per process, at once
-  local out=$1 sys=$2; shift 2
-  local jobs=()
-  for p in "$@"; do
-    sudo "$HOME/venv/bin/py-spy" record --pid "$p" --rate 25 --duration 40 --idle --format raw \
-      -o "$out/pyspy-$sys-$p.txt" > "$out/pyspy-$sys-$p.log" 2>&1 &
-    jobs+=($!)
-  done
-  wait "${jobs[@]}"   # only the samplers: the training run keeps going
-}
-
-steady() {  # steady <log> <regex> <start epoch> <run pid>: wait for the line, print seconds since start
-  until grep -qE "$2" "$1" 2>/dev/null; do kill -0 "$4" 2>/dev/null || return 1; sleep 2; done
-  echo $(( $(date +%s) - $3 ))
-}
-
 case "${1:-}" in
   convert)
     mkdir -p "$L"
@@ -105,47 +78,6 @@ case "${1:-}" in
   mimo)  mimo_run "$2" "${3:-50}" "$L/$2" mimo ;;
   sweep) mimo_run "$2" 15 "$L/sweep" "$2" || true ;;
   rdsp)  rdsp_run "$2" "${3:-50}" rdsp ;;
-  pyspy)
-    T=${TAG:-}; P=$L/$2/profiles$T; D=$L/$2; mkdir -p "$P" "$D"; rm -f "$D/pyspy-mimo$T.log" "$D/pyspy-rdsp$T.log"
-    t0=$(date +%s); mimo_run "$2" 20 "$D" "pyspy-mimo$T" > /dev/null 2>&1 &
-    RUN=$!
-    steady "$D/pyspy-mimo$T.log" "iteration +6/" "$t0" $RUN > "$P/steady-mimo.s"
-    # the workers: the launcher and the docker/bash wrappers also name torch.distributed.run
-    workers=$(for p in $(pgrep -f "[f]inetune_qwen35_vl.py"); do
-                tr '\0' ' ' < /proc/$p/cmdline | grep -q torch.distributed.run || echo "$p"; done)
-    echo "mimo processes:" $workers "(steady after $(cat "$P/steady-mimo.s") s)"
-    sample "$P" mimo $workers
-    wait $RUN || true
-    t0=$(date +%s); rdsp_run "$2" 20 "pyspy-rdsp$T" > /dev/null 2>&1 &
-    RUN=$!
-    steady "$D/pyspy-rdsp$T.log" "^step 5 loss" "$t0" $RUN > "$P/steady-rdsp.s"
-    actors=$(pgrep -f "[r]ay::StageWorkerActor")
-    echo "rdsp actors:" $actors "(steady after $(cat "$P/steady-rdsp.s") s)"
-    sample "$P" rdsp $actors
-    wait $RUN || true ;;
-  nsys)  # a window from each system's steady time (pyspy step), NSYS_DURATION seconds (75)
-    T=${TAG:-}; P=$L/$2/profiles$T; D=$L/$2; mkdir -p "$HOME/mimo/nsys"
-    NSYS_DELAY=$(cat "$P/steady-mimo.s") NSYS_DURATION=${NSYS_DURATION:-75} \
-      mimo_run "$2" 20 "$D" "nsys-mimo$T" || true
-    mv "$HOME/mimo/nsys/nsys-mimo$T.nsys-rep" "$P/mimo.nsys-rep" || true
-    rdsp_run "$2" 20 "nsys-rdsp$T" nsys profile -t cuda,nvtx -s none --cpuctxsw=none \
-      --delay "$(cat "$P/steady-rdsp.s")" --duration "${NSYS_DURATION:-75}" --force-overwrite true \
-      -o "$P/rdsp" || true
-    # the container's nsys is newer than the host's: export both reports there
-    sudo docker run --gpus all --ipc=host -v "$P:/p" nvcr.io/nvidia/nemo:26.08 bash -c \
-      "for r in mimo rdsp; do nsys export --type sqlite --force-overwrite true -o /p/\$r.sqlite /p/\$r.nsys-rep; done"
-    sudo chown -R "$(id -u):$(id -g)" "$P" ;;
-  backtrace)
-    T=${TAG:-}; P=$L/$2/profiles$T; mkdir -p "$P"
-    # --kill none: the run ends by itself after the window, so no process loses its last records
-    rdsp_run "$2" 12 "bt-rdsp$T" nsys profile -t cuda,nvtx --sample=process-tree --cpuctxsw=none \
-      --cudabacktrace=kernel --kill none --delay "$(cat "$P/steady-rdsp.s")" \
-      --duration "${NSYS_DURATION:-40}" --force-overwrite true -o "$P/rdsp-bt" || true
-    # the host's nsys made the report; the container's may be older (2026-11-11) or newer (October)
-    nsys export --type sqlite --force-overwrite true -o "$P/rdsp-bt.sqlite" "$P/rdsp-bt.nsys-rep" || {
-      sudo docker run --rm --gpus all --ipc=host -v "$P:/p" nvcr.io/nvidia/nemo:26.08 bash -c \
-        "nsys export --type sqlite --force-overwrite true -o /p/rdsp-bt.sqlite /p/rdsp-bt.nsys-rep"
-      sudo chown -R "$(id -u):$(id -g)" "$P"; } ;;
   best)
     python3 - "$L" "$2" <<'PY'
 import glob, os, re, statistics, sys
@@ -163,5 +95,5 @@ for name, s in sorted(med.items(), key=lambda kv: kv[1]):
 print(min(med, key=med.get))
 PY
     ;;
-  *) sed -n 2,26p "$0"; exit 1 ;;
+  *) sed -n 2,20p "$0"; exit 1 ;;
 esac

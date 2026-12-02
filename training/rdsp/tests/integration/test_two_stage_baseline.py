@@ -150,8 +150,7 @@ def test_parity_loss_and_detached_cpu_loss_no_objectref(first_row):
 
 
 def test_parity_optimizer_update_and_deepspeed_pipeline_behavior(first_row):
-    """Repeated steps on one batch must reduce the loss. Exact gradient parity
-    of the external-gradient backward is covered by tests/spikes."""
+    """Repeated steps on one batch must reduce the loss."""
     model, plan, clients, engine, batch = first_row
     losses = [float(engine.train_batch(data_iter=iter(microbatches(batch)))) for _ in range(3)]
     assert losses[-1] < losses[0], f"loss must decrease when overfitting: {losses}"

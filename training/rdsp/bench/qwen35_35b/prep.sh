@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
 # DeepSpeed Team
-# prep.sh, on node 1 with ~/env2.sh and ~/key2.pem in place (docs/GETTING_STARTED.md): both
+# prep.sh, on node 1 with node 2 reachable as bench/cluster/nodes.sh says: both
 # nodes ready for the 35B runs. Logs in logs/prep/.
 #   1. node_prep.sh on both nodes at once: environments, NeMo container, 35B weights, hardware
 #   2. node 1: Bridge's checkpoint (HF -> Megatron, the standard path; MIMO is not run) and
@@ -14,9 +14,8 @@
 set -uo pipefail   # no -e: each step checks its own exit code and reports which one failed
 HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/../common/two_node.sh"
-. ~/env2.sh
+. "$HERE/../cluster/nodes.sh"
 LOGS=$HERE/logs/prep; mkdir -p "$LOGS"
-SSH2="ssh -i $HOME/key2.pem -o StrictHostKeyChecking=no -o BatchMode=yes ubuntu@$PRIV2"
 mark() { echo "=== $* $(date -u +%H:%M:%S)"; }  # "=== " lines are the outcome: DONE, FAILED
 step() { echo "--- $* $(date -u +%H:%M:%S)"; }  # progress only: GPUs idle during prep by design
 
@@ -47,7 +46,7 @@ if [ ! -f "$HOME/mimo/cord_steps-$MODEL/stats.json" ]; then
 fi
 $SSH2 "mkdir -p ~/mimo/std" < /dev/null   # rsync makes only the last directory of a path
 for d in $([ -d "$HOME/mimo/std/$MODEL" ] && echo "std/$MODEL") "cord_steps-$MODEL"; do
-  rsync -a -e "ssh -i $HOME/key2.pem -o StrictHostKeyChecking=no" "$HOME/mimo/$d/" "ubuntu@$PRIV2:mimo/$d/" \
+  rsync -a -e "ssh $SSH_OPTS" "$HOME/mimo/$d/" "$NODE2:mimo/$d/" \
     || { mark "PREP FAILED copy $d to node 2"; exit 1; }
 done
 step "END convert and export"

@@ -12,7 +12,7 @@ import hashlib
 import json
 from dataclasses import dataclass
 
-SCHEMA_VERSION = "4"
+SCHEMA_VERSION = "5"
 
 
 @dataclass(frozen=True)
@@ -27,7 +27,6 @@ class StageSpec:
     num_gpus: int
     # canonical JSON of this stage's ordinary DeepSpeed config
     ds_config_json: str
-    process_group_tag: str
     # stage-local rank grid (num_gpus = dp * sp * tp); ep folds onto it
     dp: int = 1
     tp: int = 1
