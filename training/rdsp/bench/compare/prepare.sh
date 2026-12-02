@@ -28,6 +28,6 @@ examples/conversion/convert_megatron_mimo.py import --hf-model Qwen/$MODEL --meg
   fi
 
   [ -f "$DATA_DIR/rows/$MODEL/stats.json" ] || run "$LOGS/export.log" container \
-    "python /rdsp/bench/lib/export_bridge_batches.py --out /workspace/rows/$MODEL --steps 50 --recipe $RECIPE $BRIDGE_DATA"
+    "python /rdsp/bench/compare/lib/export_bridge_batches.py --out /workspace/rows/$MODEL --steps 50 --recipe $RECIPE $BRIDGE_DATA"
   [ -n "${DRY:-}" ] || sudo chown -R "$(id -u):$(id -g)" "$DATA_DIR"   # the container writes as root
 done

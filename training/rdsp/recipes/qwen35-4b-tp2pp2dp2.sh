@@ -3,7 +3,7 @@
 # DeepSpeed Team
 # Qwen3.5-4B: 2 pipeline stages, each TP2 x DP2; the vision encoder sits on stage 0.
 # 8 GPUs of 32 GB. About 8.7 s a step on 8x RTX PRO 4500 (PCIe) with exported data.
-# DATA: cord-v2 (default) or exported:<dir> (bench/prepare.sh).
+# DATA: cord-v2 (default) or exported:<dir> (bench/compare/prepare.sh).
 # Extra arguments override the flags below.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # DeepSpeed Team
 
-"""bench/lib/patch_mimo.py, on a launcher that has the lines it edits: with MIMO_REPLAY=1 the
-loader builds every batch of the run before training starts, as rdsp's and TorchTitan's replayed
+"""bench/compare/lib/patch_mimo.py, on a launcher that has the lines it edits: with MIMO_REPLAY=1
+the loader builds every batch of the run before training starts, as rdsp's and TorchTitan's replayed
 rows are ready before theirs; without it, the loader is read while training."""
 
 import os
@@ -13,7 +13,7 @@ import types
 import pytest
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
-PATCH = os.path.join(ROOT, "bench", "lib", "patch_mimo.py")
+PATCH = os.path.join(ROOT, "bench", "compare", "lib", "patch_mimo.py")
 LAUNCHER = """import os
 from collections.abc import Iterator
 from typing import Any

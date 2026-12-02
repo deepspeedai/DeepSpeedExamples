@@ -1,62 +1,40 @@
 # Benchmarks
 
-The scripts behind the results in the PyTorch blog post "Ray-based Pipeline Parallelism in DeepSpeed": rdsp against Megatron-Bridge, TorchTitan and MegatronMIMO, training Qwen3.5 on CORD-v2 on two nodes of 8 H100 GPUs. Results: [docs/BENCHMARK_RESULTS.md](../docs/BENCHMARK_RESULTS.md).
+Run rdsp on every GPU of one or more nodes, and time it.
 
-| Script | What it runs |
-|---|---|
-| `qwen35_35b.sh` | Table 1 and Figure 2: Qwen3.5-35B-A3B |
-| `qwen35_27b.sh` | Table 2: Qwen3.5-27B |
-| `qwen35_9b.sh` | Table 3: Qwen3.5-9B |
-| `mimo.sh` | Table 4: rdsp on MegatronMIMO's layouts |
-| `setup.sh` | sets up a node |
-| `prepare.sh` | downloads the weights, converts the Megatron checkpoints, exports the training rows |
-| `results.py` | step time and tokens/s per GPU from the logs |
-
-## Setup
+## Run
 
 On every node:
 
 ```bash
-bash bench/setup.sh                       # rdsp and the NeMo container
-bash bench/setup.sh torchtitan            # TorchTitan, for its runs
-bash bench/prepare.sh 35B-A3B 27B 9B      # into ~/rdsp-bench (DATA_DIR)
+bash install.sh && source .venv/bin/activate
 ```
 
-rdsp runs on a Ray cluster across the nodes. Start it once:
+Then start the cluster and train:
 
 ```bash
-ray start --head                          # node 0
-ray start --address=<node 0 address>:6379 # every other node
+rdsp setup                    # node 0: starts the cluster and prints the join command
+rdsp setup --join <node 0>    # every other node
+rdsp nodes                    # check that every GPU is there
+rdsp train --model Qwen/Qwen3.5-9B --steps 15
 ```
 
-## Run
+`rdsp train` picks a layout for the GPUs it finds and prints the command before it runs it. On 16 GPUs it uses the published layout for Qwen3.5-9B, 27B and 35B-A3B.
 
-Each script takes the system to run. rdsp runs from node 0 only. Megatron-Bridge, MegatronMIMO and TorchTitan run on every node at the same time, with torchrun's variables:
+## Time it
 
 ```bash
-bash bench/qwen35_35b.sh rdsp
-
-NNODES=2 NODE_RANK=0 MASTER_ADDR=<node 0 address> bash bench/qwen35_35b.sh bridge   # node 0
-NNODES=2 NODE_RANK=1 MASTER_ADDR=<node 0 address> bash bench/qwen35_35b.sh bridge   # node 1
-
-python bench/results.py bench/logs/qwen35_35b/*.log
+python bench/results.py train.log
 ```
 
-Run a script without arguments to list its systems. Each run is 15 steps; `results.py` reports the median of steps 6–15. Logs go to `bench/logs/`. `DRY=1` prints a run's command without running it.
+It prints the median time of steps 6–15 and tokens/s per GPU (`--gpus` for the GPU count, default 16). Save the run's output with `rdsp train ... | tee train.log`.
 
-Network settings (`NCCL_*`, `FI_*`) in your environment reach every system, including the Megatron container.
+## The published results
 
-## Settings
+The published rdsp numbers ([docs/BENCHMARK_RESULTS.md](../docs/BENCHMARK_RESULTS.md)) came from the layouts `rdsp train` uses on 16 H100s, trained on rows exported from Megatron-Bridge's CORD-v2 loader so that every system saw the same data:
 
-Every system trains the same weights on the same rows: 128 rows a step, every row padded to 2,048 tokens. rdsp and TorchTitan replay the rows Megatron-Bridge's loader exported, in the same order.
+```bash
+rdsp train --model Qwen/Qwen3.5-35B-A3B --dataset exported:<rows> --steps 15
+```
 
-| | rdsp | Megatron-Bridge | TorchTitan | MegatronMIMO |
-|---|---|---|---|---|
-| Optimizer | AdamW, lr 1e-5 constant, betas 0.9/0.95, eps 1e-8, no weight decay, clipping or warm-up | the same | the same | the same |
-| Precision | BF16 compute and gradients | the same | BF16, FP32 gradient accumulation | the same (patched launcher) |
-| Master weights | BF16 weight + 16-bit remainder, FP32 Adam state | the same | FP32 | the same (patched launcher) |
-| Loss | mean over the step's tokens | the same | the same | mean per microbatch |
-| Kernels | Hugging Face model, Liger-Kernel | Transformer Engine | its own | Transformer Engine |
-| Layout | best of up to 6 tried per model | the same | the same | MIMO's own layouts |
-
-Software: DeepSpeed 53a2ac4, Megatron-Bridge v0.6.0 and MegatronMIMO in NeMo 26.08, TorchTitan 3c36a77, Transformers 5.17.0.
+[compare/](compare/README.md) holds the scripts that export those rows and run Megatron-Bridge, TorchTitan and MegatronMIMO.

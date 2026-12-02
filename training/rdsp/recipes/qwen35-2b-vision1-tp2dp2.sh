@@ -3,7 +3,7 @@
 # DeepSpeed Team
 # Qwen3.5-2B: the vision encoder alone on 1 GPU, the language model TP2 x DP2 on 4.
 # 5 GPUs of 32 GB. About 8.3 s a step on RTX PRO 4500 (PCIe) with exported data.
-# DATA: cord-v2 (default) or exported:<dir> (bench/prepare.sh).
+# DATA: cord-v2 (default) or exported:<dir> (bench/compare/prepare.sh).
 # Extra arguments override the flags below.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

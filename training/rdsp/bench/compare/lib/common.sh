@@ -10,7 +10,7 @@
 #   titan <log> <config>                                    TorchTitan, on every node
 
 BENCH=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-RDSP=$(cd "$BENCH/.." && pwd)
+RDSP=$(cd "$BENCH/../.." && pwd)
 DATA_DIR=${DATA_DIR:-$HOME/rdsp-bench}   # weights, checkpoints and rows (prepare.sh)
 LOGS=${LOGS:-$BENCH/logs}
 RDSP_VENV=${RDSP_VENV:-$HOME/venv}       # setup.sh
@@ -106,7 +106,7 @@ bridge() {
   local name=$1 tp=$2 pp=$3; shift 3
   local launcher=scripts/training/run_recipe.py prefix="" extra=""
   if [ "${BRIDGE_REPLAY:-0}" = 1 ]; then  # every batch built before step 1
-    launcher=/rdsp/bench/lib/bridge_replay.py prefix="BRIDGE_REPLAY_STEPS=$STEPS"
+    launcher=/rdsp/bench/compare/lib/bridge_replay.py prefix="BRIDGE_REPLAY_STEPS=$STEPS"
   fi
   [ "$tp" = 1 ] && extra="model.sequence_parallel=false"
   [ "${RECOMPUTE:-0}" = 1 ] && extra="$extra $BRIDGE_RECOMPUTE"
@@ -121,7 +121,7 @@ mimo() {
   [ "$NODE_RANK" = 1 ] && procs=$6
   local launcher=examples/megatron_mimo/qwen35_vl/finetune_qwen35_vl.py
   run "$LOGS/$name-node$NODE_RANK.log" container "cp $launcher /tmp/mimo.py && \
-python /rdsp/bench/lib/patch_mimo.py /tmp/mimo.py && MIMO_RECOMPUTE=0 MIMO_REPLAY=1 \
+python /rdsp/bench/compare/lib/patch_mimo.py /tmp/mimo.py && MIMO_RECOMPUTE=0 MIMO_REPLAY=1 \
 MIMO_PIN=${MIMO_PIN:-1} python -m torch.distributed.run $(torchrun_args 29412 "$procs") /tmp/mimo.py \
 $MIMO_TRAIN --train-iters $STEPS --micro-batch-size $rows --run-name $name \
 --component language=$language --component images=$images"

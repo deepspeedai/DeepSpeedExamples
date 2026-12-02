@@ -18,23 +18,25 @@ Qwen3.5 vision-language models on H100 GPUs, trained on CORD-v2. Median time per
 
 That is 1.47× Megatron-Bridge's throughput and 1.65× TorchTitan's on the 35B, 1.16× and 1.16× on the 27B, and 1.02× and 1.56× on the 9B, where 1.02× is a tie. Against MegatronMIMO on MIMO's own layouts, rdsp's throughput is 1.04× on the 9B (16 GPUs) and 1.05× on the 27B (9 GPUs, two rows per microbatch). MIMO cannot train the 35B.
 
-rdsp's 35B and 27B numbers, and its MIMO comparisons, are three runs averaged (MIMO's are two); every other number is one run. Layouts and caveats: [docs/BENCHMARK_RESULTS.md](docs/BENCHMARK_RESULTS.md). Settings and commands: [bench/README.md](bench/README.md).
+rdsp's 35B and 27B numbers, and its MIMO comparisons, are three runs averaged (MIMO's are two); every other number is one run. Layouts and caveats: [docs/BENCHMARK_RESULTS.md](docs/BENCHMARK_RESULTS.md). Settings and commands: [bench/compare/README.md](bench/compare/README.md).
 
 ## Install
 
-Linux with CUDA GPUs, Python 3.12, from this folder:
+Linux with CUDA GPUs and Python 3.12. On every node:
 
 ```bash
-pip install -e ".[gpu,train]"
+bash install.sh && source .venv/bin/activate
 ```
 
 ## Quickstart
 
 ```bash
-./recipes/qwen35-2b-tp2pp2dp2.sh      # Qwen3.5-2B on CORD-v2, 8 GPUs; extra flags override the recipe
+rdsp setup                    # first node: starts a Ray cluster and prints the join command
+rdsp setup --join <address>   # every other node
+rdsp train                    # asks for the model and data, picks a layout for every GPU, runs it
 ```
 
-`recipes/` has one script per published Qwen3.5-2B and 4B layout, plus a text-only Qwen3 recipe. Flags, your own data and environment variables: [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md).
+Each question has a flag (`rdsp train --model Qwen/Qwen3.5-9B --steps 50`), and anything after `--` goes to the training script. On one machine, skip `rdsp setup`. `recipes/` has fixed layouts for Qwen3.5-2B and 4B on 8 GPUs. More: [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md).
 
 ## Python API
 

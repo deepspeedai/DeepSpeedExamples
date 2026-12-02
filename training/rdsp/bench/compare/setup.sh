@@ -6,7 +6,7 @@
 #   bash bench/setup.sh torchtitan   TorchTitan 3c36a77 in ~/torchtitan, its own venv ~/tt_venv
 # Needs NVIDIA drivers, CUDA, Docker with the NVIDIA runtime, and uv (astral.sh/uv).
 set -euxo pipefail
-RDSP=$(cd "$(dirname "$0")/.." && pwd)
+RDSP=$(cd "$(dirname "$0")/../.." && pwd)
 VENV=${RDSP_VENV:-$HOME/venv}
 unset LD_LIBRARY_PATH   # some images' CUDA libraries break torch's cuDNN
 

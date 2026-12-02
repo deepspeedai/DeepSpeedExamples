@@ -2,13 +2,32 @@
 
 ## Install
 
-Linux with CUDA GPUs, Python 3.12, from this folder:
+Linux with CUDA GPUs and Python 3.12. On every node:
 
 ```bash
-pip install -e ".[gpu,train]"
+bash install.sh && source .venv/bin/activate
 ```
 
-`gpu` adds DeepSpeed. `train` adds what `train.py`, `train_vl.py` and the recipes use: Accelerate, Datasets, Liger-Kernel and the Qwen3.5 linear-attention kernels.
+It installs rdsp with DeepSpeed (`gpu`) and what the training scripts use (`train`: Accelerate, Datasets, Liger-Kernel, the Qwen3.5 linear-attention kernels) into `.venv`. By hand: `pip install -e ".[gpu,train]"`.
+
+## Train with the rdsp command
+
+```bash
+rdsp setup                    # first node: starts a Ray cluster, prints the join command
+rdsp setup --join <address>   # every other node
+rdsp nodes                    # every node and GPU in the cluster
+rdsp train                    # asks for the model, data and steps
+```
+
+`rdsp train` finds every GPU in the cluster, picks a layout and shows the command before it runs it. Equal stages each stay inside one node, as few as fit in memory, one row per GPU per microbatch. On 16 GPUs, Qwen3.5-9B, 27B and 35B-A3B get their published layouts. Without a cluster it uses this machine's GPUs.
+
+| `rdsp train` flag | Meaning |
+|---|---|
+| `--model` | a Hugging Face id; vision-language models run `train_vl.py`, text models `train.py` |
+| `--dataset` | `cord-v2`, `synthetic` or `exported:DIR`; text models: `wikitext` or `synthetic` |
+| `--steps`, `--batch` | training steps (default 50) and rows a step (default 8 per GPU) |
+| `--dry-run` | print the command only |
+| `-- <flags>` | passed to the training script; your own `--stages` and `--stage` replace the picked layout |
 
 ## Run a recipe
 
@@ -57,10 +76,6 @@ To use rdsp from your own code, see the Python example in the [README](../README
 | `RDSP_NSIGHT_STEPS=<first>:<last>` | limits an Nsight Systems capture (`-c cudaProfilerApi`) to those steps |
 | `RDSP_FUSED_GRAD_ADD`, `RDSP_SHARE_TP_ALLREDUCE`, `RDSP_PIN_CPUS`, `RDSP_FREEZE_HEAP` (on) | speed-ups; `0` turns one off |
 
-## Several nodes
-
-Start a Ray cluster across the nodes, then run the training script on the first node with `RAY_ADDRESS=auto`. It passes its `RDSP_*` and `NCCL_*` variables to the workers. [bench/README.md](../bench/README.md) shows how.
-
 ## Reproducing the blog's results
 
-The commands and settings behind every published number are in [bench/README.md](../bench/README.md).
+The commands and settings behind every published number are in [bench/compare/README.md](../bench/compare/README.md).

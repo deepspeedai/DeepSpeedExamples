@@ -13,7 +13,7 @@ import subprocess
 import pytest
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
-BENCH = os.path.join(ROOT, "bench")
+BENCH = os.path.join(ROOT, "bench", "compare")
 SYSTEMS = [
     ("qwen35_35b.sh", ["rdsp"]),
     ("qwen35_35b.sh", ["rdsp-hf"]),

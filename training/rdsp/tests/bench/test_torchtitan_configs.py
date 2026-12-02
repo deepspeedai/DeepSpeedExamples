@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # DeepSpeed Team
 
-"""bench/torchtitan/cord_qwen35.py builds the 16-GPU configs the table scripts run (imported
+"""bench/compare/torchtitan/cord_qwen35.py builds the 16-GPU configs the table scripts run (imported
 against stand-ins for TorchTitan, which CPU test machines do not have)."""
 
 import ast
@@ -14,7 +14,7 @@ import types
 import pytest
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
-TITAN = os.path.join(ROOT, "bench", "torchtitan", "cord_qwen35.py")
+TITAN = os.path.join(ROOT, "bench", "compare", "torchtitan", "cord_qwen35.py")
 
 
 class _Made:
@@ -50,7 +50,7 @@ class _StubModule(types.ModuleType):
 
 @pytest.fixture
 def titan(monkeypatch):
-    """bench/torchtitan/cord_qwen35.py imported against stand-ins for TorchTitan and
+    """bench/compare/torchtitan/cord_qwen35.py imported against stand-ins for TorchTitan and
     cord_data, so its config functions run on a CPU without TorchTitan installed."""
     tree = ast.parse(open(TITAN).read())
     for node in tree.body:
@@ -173,7 +173,9 @@ def test_titan_tracing_off(titan, name):
 
 def test_every_listed_titan_config_builds(titan):
     # every TorchTitan config a table script names exists and builds
-    scripts = [os.path.join(ROOT, "bench", f"qwen35_{m}.sh") for m in ("9b", "27b", "35b")]
+    scripts = [
+        os.path.join(ROOT, "bench", "compare", f"qwen35_{m}.sh") for m in ("9b", "27b", "35b")
+    ]
     names = [n for p in scripts for n in re.findall(r"titan torchtitan (\w+)", open(p).read())]
     assert names
     for name in names:

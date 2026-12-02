@@ -24,6 +24,9 @@ gpu = ["deepspeed>=0.19.3"]
 train = ["accelerate", "datasets", "pillow", "liger-kernel>=0.8.4", "flash-linear-attention>=0.5.2"]
 dev = ["pytest", "ruff"]
 
+[project.scripts]
+rdsp = "ray_deepspeed_pipeline.cli:main"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/ray_deepspeed_pipeline"]
 
