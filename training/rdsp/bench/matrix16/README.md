@@ -1,6 +1,6 @@
 # The 16-GPU runs
 
-Qwen3.5-9B, 27B and 35B-A3B on rdsp, Megatron-Bridge, TorchTitan and MegatronMIMO, on the same two p5.48xlarge nodes (16 H100). These runs produced the headline numbers in the [README](../../README.md). Results: [docs/BENCHMARK_RESULTS.md](../../docs/BENCHMARK_RESULTS.md#qwen35-9b-to-35b-a3b-on-h100). Settings and commands: [bench/README.md](../README.md).
+Qwen3.5-9B, 27B and 35B-A3B on rdsp, Megatron-Bridge, TorchTitan and MegatronMIMO, on the same two p5.48xlarge nodes (16 H100). These runs produced the headline numbers in the [README](../../README.md). Results: [docs/BENCHMARK_RESULTS.md](../../docs/BENCHMARK_RESULTS.md). Settings and commands: [bench/README.md](../README.md).
 
 ## What was run
 
