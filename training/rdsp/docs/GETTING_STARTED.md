@@ -8,7 +8,7 @@ Linux with CUDA GPUs and Python 3.12. On every node:
 bash install.sh && source .venv/bin/activate
 ```
 
-It installs rdsp with DeepSpeed (`gpu`) and what the training scripts use (`train`: Accelerate, Datasets, Liger-Kernel, the Qwen3.5 linear-attention kernels) into `.venv`. By hand: `pip install -e ".[gpu,train]"`. On macOS the Liger and linear-attention kernels are left out (they need Linux): the CPU tests and the `rdsp` command work, training needs NVIDIA GPUs.
+It installs rdsp with DeepSpeed (`gpu`) and what the training scripts use (`train`: Accelerate, Datasets, Liger-Kernel, the Qwen3.5 linear-attention kernels) into `.venv`. By hand: `pip install -e ".[gpu,train]"`. On macOS the Liger and linear-attention kernels are left out (they need Linux).
 
 ## Train with the rdsp command
 
@@ -26,6 +26,7 @@ rdsp train                    # asks for the model, data and steps
 | `--model` | a Hugging Face id; vision-language models run `train_vl.py`, text models `train.py` |
 | `--dataset` | `cord-v2`, `synthetic` or `exported:DIR`; text models: `wikitext` or `synthetic` |
 | `--steps`, `--batch` | training steps (default 50) and rows a step (default 8 per GPU) |
+| `--cpu` | a small text model (default SmolLM2-135M) on this machine's CPU, two stages, to try rdsp without GPUs |
 | `--dry-run` | print the command only |
 | `-- <flags>` | passed to the training script; your own `--stages` and `--stage` replace the picked layout |
 

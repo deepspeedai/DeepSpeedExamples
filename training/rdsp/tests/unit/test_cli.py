@@ -104,3 +104,24 @@ def test_setup_starts_a_cluster(quiet_setup, capsys):
 def test_setup_joins_a_cluster_at_the_default_port(quiet_setup, capsys):
     assert cli.main(["setup", "--join", "10.0.0.5", "--dry-run"]) == 0
     assert "--address=10.0.0.5:6379" in capsys.readouterr().out
+
+
+def test_a_cpu_run_trains_a_text_model_on_a_private_ray(monkeypatch):
+    monkeypatch.setattr(cli, "model_info", lambda model: (False, True, 0.135e9))
+    command, env, _ = cli.plan_cpu(args(model=cli.CPU_MODEL, dataset="synthetic", steps=5))
+    assert command[1].endswith("train.py") and env == cli.CPU_ENV
+    parsed = parser_of("train.py").parse_args(command[2:])
+    assert parsed.dtype == "fp32" and parsed.stages == 2
+
+
+def test_a_cpu_run_refuses_a_vision_model(monkeypatch):
+    monkeypatch.setattr(cli, "model_info", lambda model: (True, False, 2e9))
+    with pytest.raises(SystemExit, match="text models"):
+        cli.plan_cpu(args())
+
+
+def test_without_gpus_or_cpu_flag_train_stops(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "cluster_nodes", lambda address: None)
+    monkeypatch.setattr(cli, "local_gpus", lambda: (0, None))
+    assert cli.main(["train", "--model", "Qwen/Qwen3-0.6B"]) == 1
+    assert "rdsp train --cpu" in capsys.readouterr().err

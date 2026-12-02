@@ -31,6 +31,12 @@ VISION_FLAGS = (
     "--loss token-mean --liger --prefetch --sharded-loss --drop-padding-mask"
 ).split()
 TEXT_FLAGS = ["--seq", "2048", "--zero", "1"]
+# a CPU run, for trying rdsp out without GPUs: a small text model on two one-process stages
+CPU_MODEL = "HuggingFaceTB/SmolLM2-135M"
+CPU_FLAGS = "--stages 2 --stage 0:gpus=1 --stage 1:gpus=1 --rows 1 --microbatches 4 --seq 128 \
+--dtype fp32".split()
+# its own Ray, started by the training script, so DeepSpeed's CPU setting reaches every worker
+CPU_ENV = {"RAY_ADDRESS": "local", "DS_ACCELERATOR": "cpu"}
 
 # GPU memory when the driver cannot see a GPU, by Ray's accelerator_type
 GPU_GIB = {"H100": 80, "H200": 141, "A100": 80, "L40S": 48, "L4": 24, "A10G": 24}
@@ -286,37 +292,61 @@ def plan(args, gpus_per_node: list[int], gpu_gib: float) -> tuple[list[str], dic
     return command + layout.flags + extra, dict(layout.env), layout.why
 
 
+def plan_cpu(args) -> tuple[list[str], dict, str]:
+    """(command, environment, why) for rdsp train --cpu."""
+    vision, _, _ = model_info(args.model)
+    if vision:
+        raise SystemExit("CPU runs train text models; vision-language models need NVIDIA GPUs")
+    data = "wikitext" if args.dataset == "cord-v2" else args.dataset
+    command = [sys.executable, str(REPO / "train.py"), "--model", args.model, "--data", data]
+    command += ["--steps", str(args.steps)] + CPU_FLAGS + list(args.extra)
+    return command, dict(CPU_ENV), "2 stages of one CPU process each"
+
+
 def train(args) -> int:
-    if args.model is None:
-        args.model = ask("Model (a Hugging Face id)", "Qwen/Qwen3.5-2B")
-    found = cluster_nodes(args.address)
+    found = None if args.cpu else cluster_nodes(args.address)
     if found:
         gpus_per_node = [int(n["Resources"].get("GPU", 0)) for n in found]
         gpus_per_node = [g for g in gpus_per_node if g > 0]
         where = f"{sum(gpus_per_node)} GPUs on {len(gpus_per_node)} node(s) of the Ray cluster"
     else:
-        gpus_per_node = [local_gpus()[0]]
+        gpus_per_node = [0 if args.cpu else local_gpus()[0]]
         where = f"{gpus_per_node[0]} GPUs on this machine (no Ray cluster: rdsp starts one here)"
-    if not sum(gpus_per_node):
-        print(
-            "no NVIDIA GPUs here or in a Ray cluster: rdsp trains on Linux nodes with "
-            "NVIDIA GPUs (rdsp setup joins them)",
-            file=sys.stderr,
-        )
-        return 1
-    gpu_gib = local_gpus()[1] or (node_gpu_gib(found) if found else None) or 80.0
+    cpu = args.cpu or not sum(gpus_per_node)
+    if cpu and not args.cpu:
+        print("No NVIDIA GPUs here or in a Ray cluster.")
+        if not interactive() or not ask(
+            "Train a small text model on this CPU? (slow) (y/n)", "y"
+        ).startswith("y"):
+            print(
+                "rdsp trains on Linux nodes with NVIDIA GPUs (rdsp setup joins them); "
+                "rdsp train --cpu tries it on this machine's CPU",
+                file=sys.stderr,
+            )
+            return 1
+    if cpu:
+        where = "this machine's CPU"
+    if args.model is None:
+        args.model = ask("Model (a Hugging Face id)", CPU_MODEL if cpu else "Qwen/Qwen3.5-2B")
     if args.dataset is None:
-        args.dataset = ask("Data (cord-v2, synthetic, exported:DIR; text: wikitext)", "cord-v2")
+        data = "synthetic" if cpu else "cord-v2"
+        args.dataset = ask("Data (cord-v2, synthetic, exported:DIR; text: wikitext)", data)
     if interactive() and args.steps_asked:
-        args.steps = int(ask("Training steps", str(args.steps)))
-    command, env, why = plan(args, gpus_per_node, gpu_gib)
+        args.steps = int(ask("Training steps", str(5 if cpu else args.steps)))
+    elif cpu and args.steps_asked:
+        args.steps = 5
+    if cpu:
+        command, env, why = plan_cpu(args)
+    else:
+        gpu_gib = local_gpus()[1] or (node_gpu_gib(found) if found else None) or 80.0
+        command, env, why = plan(args, gpus_per_node, gpu_gib)
     if args.dataset == "cord-v2" and "train.py" in command[1]:
         command[command.index("--data") + 1] = "wikitext"
-    print(f"{where}\nLayout: {why}\n\n{show(command, env)}\n")
+    print(f"{where}\nLayout: {why}\n\n{show(command, env)}\n", flush=True)
     if args.dry_run or not confirm("Run it?"):
         return 0
     run_env = {**os.environ, **env}
-    if found:
+    if found and not cpu:
         run_env.setdefault("RAY_ADDRESS", args.address or "auto")
     return subprocess.run(command, env=run_env, cwd=REPO).returncode
 
@@ -342,6 +372,7 @@ def build_parser() -> argparse.ArgumentParser:
     t.add_argument("--steps", type=int, default=None, help="training steps (default 50)")
     t.add_argument("--batch", type=int, help="rows a step (default 8 per GPU)")
     t.add_argument("--address", help="Ray cluster address (default: the running one)")
+    t.add_argument("--cpu", action="store_true", help="a small text model on this machine's CPU")
     t.add_argument("--dry-run", action="store_true", help="print the command only")
     t.add_argument("extra", nargs=argparse.REMAINDER, help="after --: training script flags")
     t.set_defaults(func=train)
