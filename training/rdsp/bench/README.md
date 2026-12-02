@@ -14,7 +14,7 @@ Then start the cluster and train:
 
 ```bash
 rdsp setup                    # node 0: starts the cluster and prints the join command
-rdsp setup --join <node 0>    # every other node
+rdsp setup --join <node 0>    # every other node: the command node 0 printed
 rdsp nodes                    # check that every GPU is there
 rdsp train Qwen/Qwen3.5-9B --steps 15 --tune
 ```

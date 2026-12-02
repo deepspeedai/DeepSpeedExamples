@@ -14,10 +14,12 @@ It installs rdsp with DeepSpeed (`gpu`) and what the training scripts use (`trai
 
 ```bash
 rdsp setup                     # first node: starts a Ray cluster, prints the join command
-rdsp setup --join <address>    # every other node
+rdsp setup --join <address>    # every other node: the command the first node printed
 rdsp nodes                     # every node and GPU in the cluster
 rdsp train Qwen/Qwen3.5-9B     # train on every GPU
 ```
+
+When Ray's token authentication is on, the join command the first node prints carries `--token`: Ray refuses a node without it. Keep the token among your nodes.
 
 `rdsp train MODEL` prints the layout and the command it runs, and asks before running (`-y` skips the question). Run without a model on a terminal, it asks for one. Without a cluster it uses this machine's GPUs, and without GPUs it offers the CPU.
 

@@ -157,3 +157,52 @@ def test_flags_after_a_double_dash_go_to_the_training_script(monkeypatch):
     monkeypatch.setattr(cli, "train", lambda parsed: seen.append(parsed) or 0)
     assert cli.main(["train", "M", "-pp", "2", "--", "--zero", "2"]) == 0
     assert seen[0].pipeline_parallel_size == 2 and seen[0].extra == ["--zero", "2"]
+
+
+@pytest.fixture
+def token_file(tmp_path, monkeypatch):
+    path = tmp_path / "auth_token"
+    monkeypatch.setenv("RAY_AUTH_TOKEN_PATH", str(path))
+    monkeypatch.delenv("RAY_AUTH_TOKEN", raising=False)
+    monkeypatch.delenv("RAY_AUTH_MODE", raising=False)
+    monkeypatch.setattr(cli, "node_ip", lambda: "10.0.0.5")
+    return path
+
+
+def test_the_first_node_prints_its_token_in_the_join_command(token_file):
+    assert cli.join_command(6379) == "rdsp setup --join 10.0.0.5:6379"
+    token_file.write_text("secret\n")
+    assert cli.join_command(6379) == "rdsp setup --join 10.0.0.5:6379 --token secret"
+
+
+def test_no_token_when_token_authentication_is_off(token_file, monkeypatch):
+    token_file.write_text("secret")
+    monkeypatch.setenv("RAY_AUTH_MODE", "disabled")
+    assert "--token" not in cli.join_command(6379)
+
+
+def test_joining_passes_the_token_to_ray_and_keeps_it(quiet_setup, token_file, monkeypatch):
+    seen = {}
+
+    def run(command, env=None):
+        seen.update(command=command, env=env)
+        return types.SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(cli.subprocess, "run", run)
+    assert cli.main(["setup", "--join", "10.0.0.5", "--token", "secret"]) == 0
+    assert seen["env"]["RAY_AUTH_TOKEN"] == "secret"
+    assert token_file.read_text() == "secret" and token_file.stat().st_mode & 0o777 == 0o600
+
+
+def test_a_dry_run_hides_the_token(quiet_setup, token_file, capsys):
+    assert cli.main(["setup", "--join", "10.0.0.5", "--token", "secret", "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert "RAY_AUTH_TOKEN=<token>" in out and "secret" not in out
+
+
+def test_a_refused_join_says_what_to_check(quiet_setup, token_file, monkeypatch, capsys):
+    monkeypatch.setattr(
+        cli.subprocess, "run", lambda c, env=None: types.SimpleNamespace(returncode=1)
+    )
+    assert cli.main(["setup", "--join", "10.0.0.5"]) == 1
+    assert "--token" in capsys.readouterr().err

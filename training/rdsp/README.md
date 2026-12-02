@@ -34,7 +34,7 @@ On a Mac it installs everything except the Linux-only GPU kernels. There, `rdsp 
 
 ```bash
 rdsp setup                     # first node: starts a Ray cluster and prints the join command
-rdsp setup --join <address>    # every other node
+rdsp setup --join <address>    # every other node: the command the first node printed
 rdsp train Qwen/Qwen3.5-9B     # every GPU in the cluster
 ```
 

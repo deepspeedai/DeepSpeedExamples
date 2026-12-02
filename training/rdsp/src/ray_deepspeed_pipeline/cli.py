@@ -214,6 +214,40 @@ def show(command: list[str], env: dict) -> str:
 # -- commands ------------------------------------------------------------------------------
 
 
+def token_path() -> Path:
+    """Where Ray keeps a node's cluster token (its token authentication)."""
+    return Path(os.environ.get("RAY_AUTH_TOKEN_PATH") or Path.home() / ".ray" / "auth_token")
+
+
+def cluster_token() -> str | None:
+    """The token a cluster started on this node requires of other nodes, or None if Ray's
+    token authentication is off."""
+    if os.environ.get("RAY_AUTH_MODE", "").lower() == "disabled":
+        return None
+    if os.environ.get("RAY_AUTH_TOKEN"):
+        return os.environ["RAY_AUTH_TOKEN"]
+    path = token_path()
+    return path.read_text().strip() if path.exists() else None
+
+
+def save_token(token: str) -> bool:
+    """Keep the cluster's token on this node, so its later Ray drivers (rdsp train) present it
+    too. False if the node already holds a different one, which stays."""
+    path = token_path()
+    if path.exists():
+        return path.read_text().strip() == token
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(token)
+    path.chmod(0o600)
+    return True
+
+
+def join_command(port: int) -> str:
+    """What every other node runs to join the cluster just started here."""
+    token = cluster_token()
+    return f"rdsp setup --join {node_ip()}:{port}" + (f" --token {token}" if token else "")
+
+
 def setup(args) -> int:
     for name, ok, detail in check_environment():
         print(f"  {'ok ' if ok else 'MISSING'} {name:<13} {detail}")
@@ -231,17 +265,32 @@ def setup(args) -> int:
         if not head and not join:
             print("an address is needed to join", file=sys.stderr)
             return 1
+        if join and args.token is None:
+            args.token = ask("The cluster's token (printed by its first node; empty if none)", "")
+    token = None if head else (args.token or None)
     command = [ray_cli, "start", "--disable-usage-stats", f"--num-gpus={gpus}"]
     if head:
         command += ["--head", f"--port={args.port}"]
     else:
         command += [f"--address={join if ':' in join else f'{join}:{args.port}'}"]
-    print(f"$ {show(command, {})}")
+    print(f"$ {show(command, {'RAY_AUTH_TOKEN': '<token>'} if token else {})}")
     if args.dry_run:
         return 0
-    subprocess.run(command, check=True)
+    env = {**os.environ, "RAY_AUTH_TOKEN": token} if token else None
+    if subprocess.run(command, env=env).returncode != 0:
+        if not head:
+            print(
+                "could not join: check the address, and if the cluster uses token "
+                "authentication, pass the --token its first node printed",
+                file=sys.stderr,
+            )
+        return 1
+    if token and not save_token(token):
+        print(f"note: {token_path()} holds another cluster's token and was left as it is")
     if head:
-        print(f"\nOn every other node:\n  rdsp setup --join {node_ip()}:{args.port}")
+        print(f"\nOn every other node:\n  {join_command(args.port)}")
+        if cluster_token():
+            print("The token lets a machine join this cluster: share it only with your nodes.")
     print("Then: rdsp nodes   to check, and   rdsp train MODEL   to train.")
     return 0
 
@@ -378,6 +427,7 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("setup", help="start or join a Ray cluster on this node")
     s.add_argument("--head", action="store_true", help="start a new cluster here")
     s.add_argument("--join", metavar="ADDRESS", help="join the cluster at host[:port]")
+    s.add_argument("--token", help="the cluster's token, when it uses Ray's token authentication")
     s.add_argument("--port", type=int, default=6379)
     s.add_argument("--dry-run", action="store_true", help="print the command only")
     s.set_defaults(func=setup)
