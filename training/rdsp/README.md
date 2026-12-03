@@ -65,7 +65,7 @@ loss = engine.train_batch(data_iter)   # one optimizer step
 engine.save_checkpoint("ckpt/", tag="step100")
 ```
 
-If the input embedding and output layer share a weight and land on different stages, untie them first (`train_vl.py --untie-embeddings`); on one stage they stay tied. The docstrings in `src/ray_deepspeed_pipeline/` give each public name's guarantees and errors. `train_vl.py` is a complete training script.
+If the input embedding and output layer share a weight and land on different stages, untie them first (`train_vl.py --untie-embeddings`); on one stage they stay tied. The docstrings in `src/ray_deepspeed_pipeline/` give each public name's guarantees and errors. `train_vl.py` is a complete training script, and [examples/](examples) trains Qwen3.5-9B, 27B and 35B-A3B with the Python API on 16 GPUs.
 
 ## Docs
 
