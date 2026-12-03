@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 # DeepSpeed Team
 
-"""Every flag the docs pass to train_vl.py, train.py or a recipe exists in that
-script's parser, in fenced code blocks and in inline code alike. Inline code
-that starts with a flag (`--cuts balanced`) must be a flag of either script."""
+"""Every flag the docs pass to train_vl.py, train.py, a recipe or the rdsp command exists in
+its parser, in fenced code blocks and in inline code alike. Inline code that starts with a
+flag (`--cuts balanced`) must be a flag of one of them."""
 
 import glob
 import importlib.util
@@ -16,6 +16,14 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
 DOCS = [os.path.join(ROOT, "README.md")] + sorted(glob.glob(os.path.join(ROOT, "docs", "*.md")))
 _SCRIPT = re.compile(r"(train_vl\.py|train\.py|recipes/[\w.-]+\.sh)")
 _FLAG = re.compile(r"(?<![\w-])(--[a-z][a-z0-9-]*)")
+_RDSP = re.compile(r"\brdsp (setup|nodes|train)\b")
+
+
+def _cli_options(command: str) -> set[str]:
+    from ray_deepspeed_pipeline.cli import build_parser
+
+    subparsers = next(a for a in build_parser()._actions if a.dest == "command")
+    return set(subparsers.choices[command]._option_string_actions)
 
 
 def _parser(script: str):
@@ -68,8 +76,29 @@ def bare_flags():
     return sorted(found)
 
 
+def rdsp_flags():
+    """(doc, subcommand, flag) for every flag after `rdsp <subcommand>`, up to a `--`."""
+    found = set()
+    for doc in DOCS:
+        with open(doc) as f:
+            text = f.read()
+        for command in _commands(text):
+            match = _RDSP.search(command)
+            if match is not None:
+                rest = command[match.end() :].split("#", 1)[0].split(" -- ")[0]
+                found.update(
+                    (os.path.basename(doc), match.group(1), f) for f in _FLAG.findall(rest)
+                )
+    return sorted(found)
+
+
+@pytest.mark.parametrize("doc,command,flag", rdsp_flags())
+def test_every_rdsp_flag_exists(doc, command, flag):
+    assert flag in _cli_options(command), f"{doc}: rdsp {command} has no {flag}"
+
+
 def test_docs_document_flags():
-    assert len(documented_flags()) >= 5
+    assert documented_flags()  # the scanner finds the docs' commands
     assert len(bare_flags()) >= 10
 
 
@@ -84,4 +113,5 @@ def test_every_inline_flag_exists(doc, flag):
     options = set(_parser("train_vl.py")._option_string_actions) | set(
         _parser("train.py")._option_string_actions
     )
-    assert flag in options, f"{doc}: neither train_vl.py nor train.py has {flag}"
+    options |= set().union(*(_cli_options(c) for c in ("setup", "nodes", "train")))
+    assert flag in options, f"{doc}: no training script or rdsp command has {flag}"

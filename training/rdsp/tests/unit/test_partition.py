@@ -392,3 +392,40 @@ def test_per_head_norms_get_their_tp_gradient_sum_when_the_config_plan_omits_the
         "layers.*.self_attn.k_norm",
     }
     assert stage._tp_plan["layers.*.self_attn.q_proj"] == "colwise"
+
+
+def _tied_skeleton():
+    """A tiny Qwen3 whose config ties the embedding to the head, built as rdsp.initialize
+    gets it: under init_empty_weights, where the two are separate meta tensors."""
+    transformers = pytest.importorskip("transformers")
+    accelerate = pytest.importorskip("accelerate")
+    config = transformers.Qwen3Config(
+        vocab_size=64,
+        hidden_size=32,
+        intermediate_size=64,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        head_dim=8,
+        tie_word_embeddings=True,
+    )
+    with accelerate.init_empty_weights():
+        return transformers.Qwen3ForCausalLM(config)
+
+
+def test_a_declared_tie_across_stages_is_rejected_on_a_skeleton():
+    skeleton = _tied_skeleton()
+    with pytest.raises(ValidationError, match="tie_word_embeddings=False"):
+        partition_parameters(skeleton, UniformTransformerBlocks(), 2)
+
+
+def test_a_declared_tie_on_one_stage_is_one_weight_after_loading(tmp_path):
+    from ray_deepspeed_pipeline.hf_stage import build_hf_stage, load_meta_parameters
+
+    skeleton = _tied_skeleton()
+    skeleton.config._attn_implementation = "eager"  # the HF stage builder
+    type(skeleton)(skeleton.config).save_pretrained(tmp_path)
+    (part,) = partition_parameters(skeleton, UniformTransformerBlocks(), 1)
+    stage = build_hf_stage(skeleton, 0, part.block_stop, part.parameter_names, stage_index=0)
+    load_meta_parameters(stage, str(tmp_path))
+    assert stage.model.lm_head.weight is stage.model.model.embed_tokens.weight

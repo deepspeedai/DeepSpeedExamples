@@ -11,7 +11,7 @@ import torch
 from ray_deepspeed_pipeline.config import PipelineConfig
 from ray_deepspeed_pipeline.data import build_training_dataloader
 from ray_deepspeed_pipeline.engine import RayPipelineEngine
-from ray_deepspeed_pipeline.errors import UnsupportedInV1, ValidationError
+from ray_deepspeed_pipeline.errors import UnsupportedFeature, ValidationError
 
 # Pipeline/runtime settings belong in PipelineConfig, never in the DeepSpeed config.
 _RESERVED_CONFIG_KEYS = frozenset(
@@ -102,7 +102,7 @@ def _check_model_parameters(model, model_parameters) -> None:
         return
     params = list(model_parameters)
     if any(isinstance(p, dict) for p in params):
-        raise UnsupportedInV1(
+        raise UnsupportedFeature(
             "parameter groups are not supported: each stage builds its optimizer "
             "from the DeepSpeed config over its own parameters"
         )
@@ -112,7 +112,7 @@ def _check_model_parameters(model, model_parameters) -> None:
     if len(set(ids)) != len(ids):
         raise ValidationError("model_parameters lists a parameter twice")
     if set(ids) != {id(p) for p in model.parameters()}:
-        raise UnsupportedInV1(
+        raise UnsupportedFeature(
             "model_parameters must be None or all of model.parameters(): each "
             "stage optimizes every parameter it owns, so subsets cannot be honoured"
         )
@@ -140,18 +140,18 @@ def initialize(
 
     Raises ValidationError (bad config, unsupported layout, TP that does not
     divide the key/value heads, a stage that cannot be placed on the Ray
-    cluster) or UnsupportedInV1 (a DeepSpeed feature rdsp does not run)
+    cluster) or UnsupportedFeature (a DeepSpeed feature rdsp does not run)
     before training starts."""
     if optimizer is not None:
-        raise UnsupportedInV1(
-            "optimizer must be None in v1: a driver-side optimizer object "
+        raise UnsupportedFeature(
+            "optimizer must be None: a driver-side optimizer object "
             "cannot be rebound to stage-local parameters inside actors. "
             "Define the optimizer in the DeepSpeed config; each stage "
             "constructs it locally via ordinary deepspeed.initialize()"
         )
     if lr_scheduler is not None:
-        raise UnsupportedInV1(
-            "lr_scheduler must be None in v1: define the scheduler in the "
+        raise UnsupportedFeature(
+            "lr_scheduler must be None: define the scheduler in the "
             "DeepSpeed config; each stage constructs it locally"
         )
     if not isinstance(model, torch.nn.Module):

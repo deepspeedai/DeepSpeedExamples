@@ -17,6 +17,7 @@ import torch.distributed as dist
 import torch.multiprocessing as mp
 
 from ray_deepspeed_pipeline.linear_attention_parallel import shard_linear_attention
+from ray_deepspeed_pipeline.tp_input_grads import GradAccumulation, share_input_grad_reductions
 
 transformers = pytest.importorskip("transformers")
 if not hasattr(transformers, "Qwen3_5TextConfig"):
@@ -73,12 +74,21 @@ def _reference_kernels():
         setattr(modeling_qwen3_5, name, inspect.unwrap(getattr(modeling_qwen3_5, name)))
 
 
-def _rank(rank, init_file, out_dir):
+def _rank(rank, init_file, out_dir, joint=False):
     dist.init_process_group("gloo", init_method=f"file://{init_file}", rank=rank, world_size=TP)
     _reference_kernels()
     full = layer()
     sharded = copy.deepcopy(full)
     replaced = shard_linear_attention(sharded, rank=rank, world=TP, group=lambda: dist.group.WORLD)
+    reduced, real = [], dist.all_reduce
+    if joint:  # the input projections' all-reduce shared, and overlapped (tp_input_grads)
+        assert share_input_grad_reductions(sharded, GradAccumulation()) == [""]
+
+    def counted(*args, **kwargs):
+        reduced.append(args[0].shape)
+        return real(*args, **kwargs)
+
+    dist.all_reduce = counted
 
     x = torch.randn(2, 6, HIDDEN, generator=torch.Generator().manual_seed(1))
     target = torch.randn(2, 6, HIDDEN, generator=torch.Generator().manual_seed(2))
@@ -111,19 +121,23 @@ def _rank(rank, init_file, out_dir):
             "dt_bias": close(sharded.dt_bias.grad, g["dt_bias"][value_heads]),
             "out_proj": close(sharded.out_proj.weight.grad, g["out_proj.weight"][:, value_cols]),
             "norm": close(sharded.norm.weight.grad, g["norm.weight"]),
+            "input_reductions": sum(shape == x.shape for shape in reduced),
         },
         os.path.join(out_dir, f"r{rank}.pt"),
     )
     dist.destroy_process_group()
 
 
-def test_head_parallel_layer_matches_the_unsplit_layer():
+@pytest.mark.parametrize("joint", [False, True])
+def test_head_parallel_layer_matches_the_unsplit_layer(joint):
     with tempfile.TemporaryDirectory() as d:
-        mp.spawn(_rank, args=(os.path.join(d, "init"), d), nprocs=TP)
+        mp.spawn(_rank, args=(os.path.join(d, "init"), d, joint), nprocs=TP)
         for rank in range(TP):
             r = torch.load(os.path.join(d, f"r{rank}.pt"))
             assert r.pop("replaced") == [""]  # the layer itself
             assert r.pop("heads") == (K_HEADS // TP, V_HEADS // TP)
+            # the output's sum, and one for the input gradient of all four projections
+            assert r.pop("input_reductions") == 2
             assert all(r.values()), {k: v for k, v in r.items() if not v}
 
 

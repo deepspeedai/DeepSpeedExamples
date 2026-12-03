@@ -16,7 +16,7 @@ built by the model's own processor; the loss covers the caption tokens only.
         --rows 2 --microbatches 32 --stages 2 --cuts 16 \
         --stage 0:gpus=4,tp=2,zero=1 --stage 1:gpus=4,tp=2,zero=1
 
-`exported:DIR` reads samples written by bench/common/export_bridge_batches.py
+`exported:DIR` reads samples written by bench/compare/lib/export_bridge_batches.py
 (Megatron-Bridge's own SFT pipeline), one file per step, in order.
 """
 
@@ -25,6 +25,7 @@ import dataclasses
 import glob
 import itertools
 import json
+import math
 import os
 import random
 import time
@@ -34,6 +35,8 @@ import torch.nn.functional as F
 
 import ray_deepspeed_pipeline as rdsp
 from ray_deepspeed_pipeline.config import MASTER_WEIGHTS_KEY, OPTIMIZER_GROUP_NUMEL_KEY
+from ray_deepspeed_pipeline.gated_norm import fuse_gated_norms
+from ray_deepspeed_pipeline.partition import vision_stage_gpus
 from train import parse_stage
 
 COLORS = ["red", "green", "blue", "yellow", "purple", "orange", "white", "black"]
@@ -188,12 +191,26 @@ token_loss_sum = rdsp.next_token_loss_sum
 def token_loss_sum_liger(logits, labels):
     """token_loss_sum with Liger's cross entropy: computed in fp32 chunk by
     chunk from bf16 logits, gradient written in place, so no fp32 copy of
-    the (vocabulary-wide) logits."""
+    the (vocabulary-wide) logits. The per-token losses, in the logits' dtype,
+    are summed here in fp32: the sum in bf16 drops 0.2% of the total."""
     from liger_kernel.transformers import LigerCrossEntropyLoss
 
-    return LigerCrossEntropyLoss(ignore_index=-100, reduction="sum")(
+    per_token = LigerCrossEntropyLoss(ignore_index=-100, reduction="none")(
         logits[:, :-1].reshape(-1, logits.shape[-1]), labels[:, 1:].reshape(-1).to(logits.device)
     )
+    return per_token.float().sum()
+
+
+def sharded_loss_sum_liger(logits, labels):
+    """The loss of a stage whose output head may hold part of the vocabulary: next_token_loss_sum
+    on a shard, Liger's kernel where this rank holds the whole vocabulary (2 ms where PyTorch's
+    takes 10 for one 2,048-token row of 248k)."""
+    if getattr(logits, "vocab_shard", None) is not None:
+        return rdsp.next_token_loss_sum(logits, labels)
+    return token_loss_sum_liger(logits, labels)
+
+
+sharded_loss_sum_liger.takes_vocab_shards = True
 
 
 def apply_liger(model):
@@ -210,6 +227,7 @@ def apply_liger(model):
         cross_entropy=False,
         fused_linear_cross_entropy=False,
     )
+    fuse_gated_norms(model)
 
 
 def restore_hf_experts(model) -> int:
@@ -243,7 +261,7 @@ def partition_policy(cuts: str, ratio):
     """--cuts as a partition policy. ratio() measures the vision encoder's cost
     per text token from the first step; only 'balanced' (and 'measured',
     whose calibration runs with the balanced cut) need it."""
-    if cuts in ("balanced", "measured"):
+    if cuts in ("balanced", "measured", "auto"):
         return rdsp.BalancedTransformerBlocks(vision_token_ratio=ratio())
     if cuts in ("0,balanced", "0,measured"):  # encoder alone on stage 0, decoder over the rest
         return rdsp.BalancedTransformerBlocks(vision_stage=True)
@@ -275,10 +293,52 @@ def calibrated_policy(args, engine, data, estimate):
     return dataclasses.replace(estimate, measured=measured)
 
 
+def vision_stage_layout(stages: list, k: int) -> list:
+    """The vision encoder alone on a stage of k GPUs, then the decoder on as many stages as the
+    other GPUs fill at the width (and settings) of the given equal stages."""
+    width = stages[0].num_gpus
+    count = (sum(s.num_gpus for s in stages) - k) // width
+    vision = dataclasses.replace(
+        stages[0], stage=0, num_gpus=k, tp=1, sp=1, ep=1, fold=False, recompute_blocks=None
+    )
+    template = stages[min(1, len(stages) - 1)]
+    return [vision] + [dataclasses.replace(template, stage=i + 1) for i in range(count)]
+
+
+def auto_policy(args, build, estimate, new_data):
+    """--cuts auto: time the given equal stages (balanced cut, learning rate 0); then give the
+    vision encoder a stage of its own, of the GPU count those times call for, and time again to
+    re-cut the decoder (0,measured). Rows per microbatch become a multiple of every stage's
+    data-parallel copies, keeping the rows a step. Without equal stages: measured cuts only."""
+    engine = build(estimate, ds_config(args, lr=0.0))
+    blocks = engine.stage_blocks[-1][1]
+    timed = calibrated_policy(args, engine, new_data(), estimate)
+    widths = {s.num_gpus for s in args.stage}
+    if len(args.stage) != args.stages or args.stages < 2 or len(widths) != 1:
+        return timed
+    total = sum(s.num_gpus for s in args.stage)
+    k = vision_stage_gpus(timed.measured, blocks, widths.pop(), total)
+    if k is None:
+        return timed
+    args.stage = vision_stage_layout(args.stage, k)
+    args.stages = len(args.stage)
+    decoder = args.stage[1]
+    rows = math.lcm(k, decoder.num_gpus // (decoder.tp * decoder.sp))
+    args.microbatches = max(args.rows * args.microbatches // rows, 2 * args.stages)
+    args.rows = rows
+    print(
+        f"vision stage: {k} GPUs, then {args.stages - 1} decoder stages; "
+        f"{rows} rows x {args.microbatches} microbatches",
+        flush=True,
+    )
+    vision = rdsp.BalancedTransformerBlocks(vision_stage=True)
+    return calibrated_policy(args, build(vision, ds_config(args, lr=0.0)), new_data(), vision)
+
+
 def loss_function(args):
     """The stage loss for --loss / --liger / --sharded-loss."""
     if args.sharded_loss:
-        token_sum = rdsp.next_token_loss_sum
+        token_sum = sharded_loss_sum_liger if args.liger else rdsp.next_token_loss_sum
     elif args.liger:
         token_sum = token_loss_sum_liger
     else:
@@ -312,10 +372,7 @@ def ds_config(args, lr: float | None = None) -> dict:
     conf = {
         "train_batch_size": args.rows * args.microbatches,
         "gradient_accumulation_steps": args.microbatches,
-        "bf16": {
-            "enabled": True,
-            **({"immediate_grad_update": False} if args.keep_bf16_grads else {}),
-        },
+        "bf16": {"enabled": True},
         # ZeRO's default 500M-element communication buckets cost ~2 GB each in
         # fp32; smaller buckets change how gradients are batched, not the math
         "zero_optimization": {
@@ -382,6 +439,17 @@ def worker_env(environ=None) -> dict:
     }
 
 
+def ray_runtime_env(environ=None) -> dict:
+    """What ray.init() starts this job's workers with: worker_env(), and, when RDSP_NSIGHT
+    holds a JSON object of `nsys profile` options (Ray's _nsight runtime-env plugin), every
+    worker process under Nsight Systems; traces go to the Ray session's logs/nsight."""
+    environ = os.environ if environ is None else environ
+    env = {"env_vars": worker_env(environ)}
+    if environ.get("RDSP_NSIGHT"):
+        env["_nsight"] = json.loads(environ["RDSP_NSIGHT"])
+    return env
+
+
 def optimizer_problem(args) -> str | None:
     """Why --master-dtype bf16/remainder or --fused-adam cannot apply as asked,
     or None. DeepSpeed reads the bf16 states only in its ZeRO-1/2 optimizer,
@@ -398,7 +466,8 @@ def optimizer_problem(args) -> str | None:
     flag = f"--master-dtype {args.master_dtype}"
     if args.grad_dtype != "bf16":
         return f"{flag} needs --grad-dtype bf16"
-    if args.colocated_vision:
+    # the replicated encoder keeps fp32 master weights: as exact as the remainder master
+    if args.colocated_vision and args.master_dtype != "remainder":
         return f"{flag}: the replicated encoder keeps fp32 states"
     for s in range(args.stages):
         o = overrides.get(s)
@@ -443,7 +512,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="'balanced', 'measured' (balanced, then re-cut by the stage "
         "times and memory --calibration-steps profiled steps measure), "
         "'0,balanced' (vision encoder alone on stage 0), '0,measured' (that, "
-        "the decoder stages then re-cut as measured does), 'even', or e.g. 9,18",
+        "the decoder stages then re-cut as measured does), 'auto' (time equal stages, "
+        "then give the vision encoder a stage sized by the times, then 0,measured), "
+        "'even', or e.g. 9,18",
     )
     p.add_argument(
         "--calibration-steps",
@@ -469,7 +540,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--dataset",
         default="synthetic",
-        help="synthetic, cord-v2, or exported:DIR (bench/common/export_bridge_batches.py)",
+        help="synthetic, cord-v2, or exported:DIR (bench/compare/lib/export_bridge_batches.py)",
     )
     p.add_argument(
         "--loss",
@@ -534,11 +605,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--vision-attn",
-        choices=("same", "varlen"),
+        choices=("same", "packed", "varlen"),
         default="same",
-        help="vision encoder attention: same as --attn, or varlen: PyTorch's "
-        "variable-length flash attention, one kernel per layer for all "
-        "images and no host sync per layer (CUDA)",
+        help="vision encoder attention: same as --attn; packed: SDPA without "
+        "reading the image lengths back from the GPU three times per layer; "
+        "varlen: PyTorch's variable-length flash attention, one kernel per "
+        "layer for all images and no such reads either (CUDA)",
     )
     p.add_argument(
         "--max-pixels",
@@ -551,12 +623,6 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="train the input embedding and the output head as two matrices; "
         "needed when a tied pair would land on different stages",
-    )
-    p.add_argument(
-        "--keep-bf16-grads",
-        action="store_true",
-        help="keep DeepSpeed's per-parameter bf16 gradients (accumulated into "
-        "fp32 after each backward) instead of freeing each one as it lands",
     )
     p.add_argument(
         "--pad-per-microbatch",
@@ -587,20 +653,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="run the vision encoder on every GPU (rdsp.ColocatedVision)",
     )
     p.add_argument(
-        "--vision-per-microbatch",
-        action="store_true",
-        help="with --colocated-vision: encode and backpropagate images per "
-        "microbatch inside the pipeline (less memory, can be slower)",
-    )
-    p.add_argument(
         "--vision-compile",
         action="store_true",
         help="with --colocated-vision: torch.compile the encoder's blocks",
-    )
-    p.add_argument(
-        "--vision-recompute",
-        action="store_true",
-        help="with --colocated-vision: recompute the encoder's blocks",
     )
     p.add_argument("--steps", type=int, default=10)
     p.add_argument("--lr", type=float, default=1e-5)
@@ -671,6 +726,10 @@ def main(argv=None):
         from ray_deepspeed_pipeline.varlen_attention import use_varlen_vision_attention
 
         use_varlen_vision_attention(skeleton)
+    elif args.vision_attn == "packed":
+        from ray_deepspeed_pipeline.varlen_attention import use_packed_vision_attention
+
+        use_packed_vision_attention(skeleton)
     from ray_deepspeed_pipeline.partition import vision_token_ratio
 
     partition = partition_policy(args.cuts, ratio=lambda: vision_token_ratio(config, first))
@@ -682,7 +741,7 @@ def main(argv=None):
         apply_liger(skeleton)
         if args.moe_experts == "hf":
             restore_hf_experts(skeleton)
-    ray.init(ignore_reinit_error=True, runtime_env={"env_vars": worker_env()})
+    ray.init(ignore_reinit_error=True, runtime_env=ray_runtime_env())
 
     def build(partition, conf):
         pipeline_config = rdsp.PipelineConfig(
@@ -690,13 +749,7 @@ def main(argv=None):
             partition=partition,
             stage_overrides=tuple(args.stage),
             colocated_vision=(
-                rdsp.ColocatedVision(
-                    recompute=args.vision_recompute,
-                    compile=args.vision_compile,
-                    encode_per_microbatch=args.vision_per_microbatch,
-                )
-                if args.colocated_vision
-                else None
+                rdsp.ColocatedVision(compile=args.vision_compile) if args.colocated_vision else None
             ),
             prefetch=args.prefetch,
         )
@@ -714,6 +767,10 @@ def main(argv=None):
         partition = calibrated_policy(
             args, build(partition, ds_config(args, lr=0.0)), new_data(), partition
         )
+    if args.cuts == "auto":
+        partition = auto_policy(args, build, partition, new_data)
+        data = new_data()  # rows per microbatch may have changed
+        first = [next(data) for _ in range(args.microbatches)]
     engine = build(partition, ds_config(args))
 
     if reference is not None:

@@ -298,3 +298,13 @@ def test_skipped_steps_set_no_memory_peak():
     records = [[{"records": warm_up + steady, "total_gib": 80.0}]]
     m = measured_stages(plan, records, skip=1, reserve_gib=5.0)
     assert m.peak_gib == (51.0,)
+
+
+def test_a_heavy_vision_encoder_gets_more_gpus_of_its_own():
+    from ray_deepspeed_pipeline.partition import vision_stage_gpus
+
+    ones = (1,) * 8
+    heavy = MeasuredStages((3, 9, 15, 21, 27, 33, 38), (16, 6, 6, 6, 6, 6, 5.5, 3), ones, ones, 70)
+    light = MeasuredStages((5, 10, 15, 20, 25, 30, 35), (5.5,) * 7 + (6,), ones, ones, 70)
+    assert vision_stage_gpus(heavy, 40, 2, 16) == 4
+    assert vision_stage_gpus(light, 40, 2, 16) == 2

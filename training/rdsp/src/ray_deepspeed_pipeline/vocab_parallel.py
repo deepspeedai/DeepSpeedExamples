@@ -83,39 +83,80 @@ class VocabShard:
     group: object  # the tensor-parallel process group
 
 
+# positions per pass of the unsharded loss: the fp32 copy of the logits is this many rows of it
+_LOSS_CHUNK = 512
+
+
+def _softmax_minus_target(logits, target, start, group, ignore_index):
+    """(per-token loss, softmax minus the target's one-hot in fp32) for logits whose vocabulary
+    is split over group's ranks, in place on a fp32 copy."""
+    x = logits.to(torch.float32, copy=True)
+    top = x.max(dim=-1).values
+    dist.all_reduce(top, op=dist.ReduceOp.MAX, group=group)
+    x.sub_(top.unsqueeze(-1))
+    local = target - start
+    mine = (local >= 0) & (local < x.shape[-1])
+    index = local.clamp(0, x.shape[-1] - 1).unsqueeze(-1)
+    picked = x.gather(-1, index).squeeze(-1).masked_fill(~mine, 0)
+    dist.all_reduce(picked, group=group)
+    x.exp_()
+    total = x.sum(dim=-1)
+    dist.all_reduce(total, group=group)
+    counted = target != ignore_index
+    loss = (total.log() - picked) * counted
+    x.div_(total.unsqueeze(-1))
+    x.scatter_add_(-1, index, -mine.to(x.dtype).unsqueeze(-1))
+    x.mul_(counted.unsqueeze(-1))
+    return loss, x
+
+
+def _whole_vocabulary(logits, target, ignore_index, grad):
+    """The same for logits holding the whole vocabulary, with PyTorch's log-softmax kernel: the
+    per-token loss, and softmax minus one-hot written into `grad` (the logits' dtype; None:
+    the loss only)."""
+    x = torch.log_softmax(logits.float(), dim=-1)
+    counted = (target != ignore_index).unsqueeze(-1)
+    index = target.clamp(min=0).unsqueeze(-1)
+    loss = -x.gather(-1, index).squeeze(-1) * counted.squeeze(-1)
+    if grad is None:
+        return loss
+    x.exp_().scatter_add_(-1, index, torch.full_like(x[..., :1], -1.0))
+    torch.mul(x, counted, out=grad)
+    return loss
+
+
 class _ShardedCrossEntropy(torch.autograd.Function):
     """Per-token cross entropy over logits split along the vocabulary. The
     ranks agree on each token's max logit, exp-sum and target logit; the
     gradient, softmax minus the target's one-hot, needs no exchange and is
-    kept from forward in the logits' dtype."""
+    kept from forward in the logits' dtype. Without a group (the whole
+    vocabulary on this rank) it runs a chunk of positions at a time, so the
+    fp32 copy of the logits is one chunk of it and not all."""
 
     @staticmethod
     def forward(ctx, logits, target, start, group, ignore_index):
-        x = logits.float()
-        top = x.max(dim=-1).values
-        dist.all_reduce(top, op=dist.ReduceOp.MAX, group=group)
-        x.sub_(top.unsqueeze(-1))
-        local = target - start
-        mine = (local >= 0) & (local < x.shape[-1])
-        index = local.clamp(0, x.shape[-1] - 1).unsqueeze(-1)
-        picked = x.gather(-1, index).squeeze(-1).masked_fill(~mine, 0)
-        dist.all_reduce(picked, group=group)
-        x.exp_()
-        total = x.sum(dim=-1)
-        dist.all_reduce(total, group=group)
-        counted = target != ignore_index
-        loss = (total.log() - picked) * counted
-        x.div_(total.unsqueeze(-1))
-        x.scatter_add_(-1, index, -mine.to(x.dtype).unsqueeze(-1))
-        x.mul_(counted.unsqueeze(-1))
-        ctx.save_for_backward(x.to(logits.dtype))
-        return loss
+        if group is not None:
+            loss, grad = _softmax_minus_target(logits, target, start, group, ignore_index)
+            ctx.save_for_backward(grad.to(logits.dtype))
+            return loss
+        # (rows, positions, vocabulary), row by row: each row's positions are contiguous
+        grad = torch.empty_like(logits) if ctx.needs_input_grad[0] else None  # None: eval
+        losses = []
+        for r, (row, row_target) in enumerate(zip(logits, target, strict=True)):
+            for i in range(0, len(row), _LOSS_CHUNK):
+                span = slice(i, i + _LOSS_CHUNK)
+                out = None if grad is None else grad[r, span]
+                losses.append(_whole_vocabulary(row[span], row_target[span], ignore_index, out))
+        if grad is not None:
+            ctx.save_for_backward(grad)
+        return torch.cat(losses).view(target.shape)
 
     @staticmethod
     def backward(ctx, grad):
         (softmax_minus_target,) = ctx.saved_tensors
+        # in place: the saved tensor is as large as the logits, and this is its only use
         return (
-            softmax_minus_target * grad.unsqueeze(-1).to(softmax_minus_target.dtype),
+            softmax_minus_target.mul_(grad.unsqueeze(-1).to(softmax_minus_target.dtype)),
             None,
             None,
             None,
@@ -128,19 +169,11 @@ def next_token_loss_sum(logits, labels, ignore_index: int = -100):
     ignore_index labels do not count), for full logits or a vocab-parallel
     head's shard. As a stage's loss (or a TokenMeanLoss's sum_fn) it lets
     tensor-parallel stages skip gathering the logits."""
-    shard = getattr(logits, "vocab_shard", None)
+    shard = getattr(logits, "vocab_shard", None) or VocabShard(0, None)
     logits, target = logits[:, :-1], labels[:, 1:].to(logits.device)
-    width = logits.shape[-1]
-    if shard is None:
-        return F.cross_entropy(
-            logits.float().reshape(-1, width),
-            target.reshape(-1),
-            ignore_index=ignore_index,
-            reduction="sum",
-        )
-    return _ShardedCrossEntropy.apply(
-        logits.reshape(-1, width), target.reshape(-1), shard.start, shard.group, ignore_index
-    ).sum()
+    if shard.group is not None:
+        logits, target = logits.reshape(-1, logits.shape[-1]), target.reshape(-1)
+    return _ShardedCrossEntropy.apply(logits, target, shard.start, shard.group, ignore_index).sum()
 
 
 next_token_loss_sum.takes_vocab_shards = True

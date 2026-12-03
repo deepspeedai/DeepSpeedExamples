@@ -3,9 +3,12 @@
 
 """Stage-to-stage exchange over gloo: two ranks in one process, one thread each."""
 
+import gc
 import socket
 import threading
+import weakref
 
+import pytest
 import torch
 
 from ray_deepspeed_pipeline.p2p import PipelineP2P, make_store
@@ -120,3 +123,77 @@ def test_boundary_limits_are_validation_errors():
     p2p = PipelineP2P.__new__(PipelineP2P)
     with pytest.raises(ValidationError, match="extra tensors"):
         p2p.send_boundary("fwd", torch.zeros(1), {str(i): torch.zeros(1) for i in range(63)}, 1, 0)
+
+
+class _Send:
+    """A send's handle, finished when the test says so. `tensor`: a weak
+    reference to the tensor handed to the process group."""
+
+    def __init__(self, tensor, error=None):
+        self.tensor, self.done, self.error, self.waited = weakref.ref(tensor), False, error, False
+
+    def is_completed(self):
+        return self.done
+
+    def wait(self):
+        self.waited = True
+        if self.error:
+            raise self.error
+
+
+class _Group:
+    """Process group stand-in that only records its sends."""
+
+    def __init__(self):
+        self.sends = []
+
+    def send(self, tensors, peer, tag):
+        self.sends.append(_Send(tensors[0]))
+        return self.sends[-1]
+
+
+def _sender():
+    store = make_store("127.0.0.1", _port(), 1, True, 30)
+    p2p = PipelineP2P(store, 0, 1, 0, 30, torch.device("cpu"))
+    p2p.fwd = p2p.bwd = _Group()
+    p2p.begin_step()
+    return p2p
+
+
+def _held(p2p):
+    gc.collect()
+    return [w.tensor() is not None for w in p2p.fwd.sends]
+
+
+def test_a_sent_tensor_is_freed_when_its_send_finishes_not_at_the_steps_end():
+    # every boundary tensor of the step stayed allocated until end_step: with 64 microbatches
+    # of 40 MiB, 5 GiB on the rank that sends activations and gradients
+    p2p = _sender()
+    for mb in range(8):
+        p2p.send("fwd", torch.randn(4, 4), 1, mb)
+        for work in p2p.fwd.sends:
+            work.done = True
+    p2p.send("fwd", torch.randn(4, 4), 1, 8)
+    # microbatch 0 is a header and a tensor; only microbatch 8's send is still in flight
+    assert _held(p2p) == [False] * 9 + [True]
+    assert all(w.waited for w in p2p.fwd.sends[:-1])  # an error would still have been raised
+
+
+def test_a_send_still_in_flight_keeps_its_tensor_until_the_step_ends():
+    p2p = _sender()
+    for mb in range(4):
+        p2p.send("fwd", torch.randn(4, 4), 1, mb)
+    assert _held(p2p) == [True] * 5
+    p2p.end_step()
+    assert _held(p2p) == [False] * 5
+    assert all(w.waited for w in p2p.fwd.sends)
+
+
+def test_a_failed_send_still_raises():
+    p2p = _sender()
+    p2p.send("fwd", torch.randn(4, 4), 1, 0)
+    p2p.fwd.sends[-1].done = True
+    p2p.fwd.sends[-1].error = RuntimeError("peer gone")
+    with pytest.raises(RuntimeError, match="peer gone"):
+        p2p.send("fwd", torch.randn(4, 4), 1, 1)
+        p2p.end_step()

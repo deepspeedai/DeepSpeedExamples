@@ -11,9 +11,9 @@ world stays the stage-local world DeepSpeed owns.
 Why two groups: NCCL runs a communicator's point-to-point ops in issue order,
 so with one shared group a stage's gradient receive could queue behind its
 own activation send (and its neighbour's behind theirs) and deadlock. One
-direction per group keeps each group's dependencies acyclic. Sends are async
-and kept alive until the step ends; receives block, and 1F1B order
-guarantees each one's matching send is eventually issued.
+direction per group keeps each group's dependencies acyclic. Sends are async;
+each tensor is kept alive until its send has finished. Receives block, and
+1F1B order guarantees each one's matching send is eventually issued.
 
 When a step's microbatches are equal-sized, each (direction, peer, slot)
 sends its shape header once per step; both ends walk microbatches in the same
@@ -91,7 +91,7 @@ class PipelineP2P:
             self.cpu = dist.ProcessGroupGloo(
                 dist.PrefixStore(f"e{epoch}/cpu", store), rank, world, timeout
             )
-        self._pending = []  # (work, tensor) sends in flight this step
+        self._pending = []  # (work, tensor) sends not known to have finished
         self._shapes = {}  # (direction, peer, slot) -> decoded header, this step
         self._varying = False  # this step's microbatches differ in length
         self._announced = set()  # (direction, peer, slot) already sent a header this step
@@ -135,6 +135,18 @@ class PipelineP2P:
         for work, _ in pending:
             work.wait()
 
+    def _drop_finished(self) -> None:
+        """Let go of the tensors whose sends have finished. Holding all of a
+        step's boundary tensors until end_step costs the sending rank two per
+        microbatch on a middle stage. wait() raises what end_step would have."""
+        in_flight = []
+        for work, t in self._pending:
+            if work.is_completed():
+                work.wait()
+            else:
+                in_flight.append((work, t))
+        self._pending = in_flight
+
     # -- transfers -------------------------------------------------------------
 
     def _pg(self, direction: str):
@@ -144,6 +156,7 @@ class PipelineP2P:
         self, direction: str, t: torch.Tensor, peer: int, mb: int, slot: int = 0, n_extras: int = 0
     ) -> None:
         pg = self._pg(direction)
+        self._drop_finished()
         t = t.detach().contiguous()
         if (direction, peer, slot) not in self._announced or (self._varying and slot != 1):
             self._announced.add((direction, peer, slot))

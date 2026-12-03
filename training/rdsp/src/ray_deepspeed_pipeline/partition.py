@@ -281,6 +281,26 @@ def measured_cuts(
     )
 
 
+def vision_stage_gpus(measured, n_blocks: int, stage_gpus: int, total_gpus: int) -> int | None:
+    """GPUs for a vision-only first stage, from steps measured on equal stages of stage_gpus
+    GPUs each (the vision encoder on stage 0 with some decoder blocks): the count, a multiple
+    of stage_gpus, that minimizes the slower of the vision encoder's time over its GPUs and
+    the decoder's over the rest. Decoder time per block comes from the stages after the first
+    (the middle ones when there are, else the last one, whose time includes the head). None if
+    no count leaves GPUs for the decoder."""
+    ranges = measured.block_ranges(n_blocks)
+    later = range(1, len(ranges) - 1) if len(ranges) > 2 else range(1, len(ranges))
+    blocks = sum(ranges[s][1] - ranges[s][0] for s in later)
+    options = range(stage_gpus, total_gpus, stage_gpus)
+    if not blocks or not options:
+        return None
+    rate = sum(measured.seconds[s] for s in later) / blocks
+    first = ranges[0][1] - ranges[0][0]
+    vision = max(0.0, measured.seconds[0] - first * rate) * stage_gpus  # GPU-seconds a step
+    decoder = sum(measured.seconds) * stage_gpus - vision
+    return min(options, key=lambda k: max(vision / k, decoder / (total_gpus - k)))
+
+
 def _decoder_stages(measured):
     """A vision-only first stage's measurements left out: the decoder stages' own, for
     re-cutting the decoder alone. The vision stage keeps its GPUs and its cut at 0."""
@@ -368,8 +388,12 @@ def partition_parameters(
     first_block, last_block = block_positions[0], block_positions[-1]
 
     # a vision-only first stage (first cut at 0) holds only the vision
-    # encoder; the embeddings go to the first decoder stage
-    encoder = _vision_encoder_path(model) if stages > 1 and bounds[1] == 0 else None
+    # encoder; the embeddings go to the first decoder stage. With the encoder
+    # on no stage (colocated vision on the first stage's GPUs) that first stage
+    # keeps the embeddings and receives the features, as any first stage does.
+    encoder = (
+        _vision_encoder_path(model) if stages > 1 and bounds[1] == 0 and exclude is None else None
+    )
     assignment: dict[str, int] = {}
     by_id: dict[int, list[str]] = {}
     for i, (name, param) in enumerate(named):
@@ -383,17 +407,18 @@ def partition_parameters(
         else:
             raise ValidationError(
                 f"parameter {name} is interleaved with the block list; "
-                f"v1 supports strictly sequential layouts only"
+                f"rdsp supports strictly sequential layouts only"
             )
         assignment[name] = stage
         by_id.setdefault(id(param), []).append(name)
 
+    _check_declared_tie(model, named, assignment)
     for names in by_id.values():
         stage_set = {assignment[n] for n in names}
         if len(stage_set) > 1:
             raise ValidationError(
                 f"tied parameters {names} land on stages {sorted(stage_set)}: "
-                f"cross-stage tied parameters are unsupported in v1 — untie "
+                f"cross-stage tied parameters are unsupported: untie "
                 f"them (e.g. tie_word_embeddings=False) or change the partition"
             )
 
@@ -406,6 +431,27 @@ def partition_parameters(
         )
         for s in range(stages)
     )
+
+
+def _check_declared_tie(model: nn.Module, named: list, assignment: dict) -> None:
+    """Reject a model whose config ties the input embedding to the output head when the two
+    land on different stages: a skeleton built under init_empty_weights holds them as two
+    meta tensors, so the identity check below cannot see the tie, and each stage would
+    train its own copy."""
+    from ray_deepspeed_pipeline.hf_stage import ties_embeddings  # imports this module
+
+    if not hasattr(model, "get_input_embeddings") or not ties_embeddings(model):
+        return
+    embedding, head = model.get_input_embeddings(), model.get_output_embeddings()
+    if head is None or getattr(embedding, "weight", None) is None:
+        return
+    where = {id(p): assignment[n] for n, p in named if n in assignment}
+    stages = {where.get(id(embedding.weight)), where.get(id(head.weight))}
+    if None not in stages and len(stages) > 1:
+        raise ValidationError(
+            f"the config ties the input embedding to the output head, which land on stages "
+            f"{sorted(stages)}; set tie_word_embeddings=False (untie them) or change the partition"
+        )
 
 
 class GenericSequentialStage(nn.Module):
@@ -559,6 +605,12 @@ def build_causal_lm_stage(
         head=copy.deepcopy(model.lm_head) if any(n.startswith("lm_head.") for n in names) else None,
         rotary=copy.deepcopy(parent.rotary_emb),
     )
+    if (
+        stage.emb is not None
+        and stage.head is not None
+        and (model.lm_head.weight is parent.embed_tokens.weight)
+    ):  # copied apart above: one weight again, as in the model
+        stage.head.weight = stage.emb.weight
     attach_tp_plan(stage, getattr(getattr(model, "config", None), "base_model_tp_plan", None))
     # attention implementation, head counts and MoE routing for the engine.
     # Not named `config`: DeepSpeed would prefer HF's unfiltered TP plan.
@@ -576,7 +628,7 @@ _CAUSAL_LM_TYPES = ("llama", "qwen3", "qwen3_moe")
 def select_stage_builder(model: nn.Module):
     """The stage builder a model needs, decided from its structure.
 
-    HF causal LMs of a _CAUSAL_LM_TYPES type with the llama-style layout
+    HF causal LMs of a _CAUSAL_LM_TYPES type with real weights and the llama-style layout
     (`embed_tokens`, `norm` and `rotary_emb` next to the block list, `lm_head`
     at the top) get build_causal_lm_stage, unless they use eager attention:
     that stage passes no mask, which SDPA and flash attention read as causal
@@ -593,8 +645,10 @@ def select_stage_builder(model: nn.Module):
     config = getattr(model, "config", None)
     model_type = getattr(config, "model_type", None)
     eager = getattr(config, "_attn_implementation", None) == "eager"
+    skeleton = any(p.is_meta for p in model.parameters())  # weights load per stage: HF builder
     if (
-        model_type in _CAUSAL_LM_TYPES
+        not skeleton
+        and model_type in _CAUSAL_LM_TYPES
         and not eager
         and present == set(_CAUSAL_LM_PARTS)
         and has_head

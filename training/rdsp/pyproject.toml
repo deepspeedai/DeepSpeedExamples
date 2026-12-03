@@ -7,19 +7,31 @@ name = "ray-deepspeed-pipeline"
 version = "0.0.1"
 description = "Pipeline parallelism on Ray + DeepSpeed with per-stage layouts"
 requires-python = ">=3.12"
+# the versions every result was measured with, or the oldest they need
 dependencies = [
-    "torch",
+    "torch>=2.13",
     "cloudpickle",
     # imported lazily: importing ray_deepspeed_pipeline does not import ray
-    "ray",
+    "ray>=2.58",
+    "transformers>=5.17",
 ]
 
 [project.optional-dependencies]
 # deepspeed is only importable on Linux+CUDA; the stage actors import it
 # lazily, never at package import time.
-gpu = ["deepspeed"]
-# transformers: the tests of train.py and train_vl.py import those scripts
-dev = ["pytest", "ruff", "transformers"]
+gpu = ["deepspeed>=0.19.3"]
+# what train.py, train_vl.py and recipes/ use; the GPU kernels exist for Linux only
+train = [
+    "accelerate",
+    "datasets",
+    "pillow",
+    "liger-kernel>=0.8.4; sys_platform == 'linux'",
+    "flash-linear-attention>=0.5.2; sys_platform == 'linux'",
+]
+dev = ["pytest", "ruff"]
+
+[project.scripts]
+rdsp = "ray_deepspeed_pipeline.cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/ray_deepspeed_pipeline"]
@@ -30,7 +42,7 @@ testpaths = ["tests"]
 [tool.ruff]
 line-length = 100
 # Markdown is excluded: the samples in it are laid out by hand
-extend-exclude = ["bench/results", "docs", "*.md"]
+extend-exclude = ["docs", "*.md"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP"]

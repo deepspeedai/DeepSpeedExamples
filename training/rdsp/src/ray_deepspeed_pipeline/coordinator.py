@@ -277,7 +277,13 @@ class PipelineCoordinator:
                     "the same iterator to every train_batch() call"
                 )
             self._ahead = None
-            entries, prepared = future.result()  # raises if the iterator ran out
+            entries, prepared, error = future.result()  # raises if the iterator ran out
+            if error is not None:  # kept, so the retry runs this step's entries
+                self._retry = (data_iter, entries)
+                raise StepFailed(
+                    f"preparing this step ahead failed before any stage started: "
+                    f"{type(error).__name__}: {error}"
+                ) from error
         else:
             # consume exactly the step's microbatches before dispatching anything
             entries = take_microbatch_entries(data_iter, self._plan.global_microbatches)
@@ -324,15 +330,19 @@ class PipelineCoordinator:
             future.exception()  # wait; its entries and errors are dropped
 
     def _read_ahead(self, data_iter):
-        """The next step's entries, and each stage's payload made ready."""
+        """The next step's entries, and each stage's payload made ready, or the
+        error that stopped it (the entries are returned either way)."""
         entries = take_microbatch_entries(data_iter, self._plan.global_microbatches)
         inputs, labels = [e[0] for e in entries], [e[1] for e in entries]
         prepared = {}
-        for s, worker in enumerate(self._workers):
-            prepare = getattr(worker, "prepare", None)
-            if prepare is not None:
-                prepared[s] = prepare(**self._stage_payload(s, inputs, labels))
-        return entries, prepared
+        try:
+            for s, worker in enumerate(self._workers):
+                prepare = getattr(worker, "prepare", None)
+                if prepare is not None:
+                    prepared[s] = prepare(**self._stage_payload(s, inputs, labels))
+        except Exception as e:
+            return entries, None, e
+        return entries, prepared, None
 
     def _run_step(self, sequences, inputs, labels, train: bool, prepared=None, ahead=None) -> list:
         """Send each stage its whole op list as one command; stages exchange

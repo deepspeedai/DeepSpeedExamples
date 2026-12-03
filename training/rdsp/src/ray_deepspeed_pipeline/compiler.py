@@ -217,7 +217,13 @@ def _colocated_vision(model, pipeline_config: PipelineConfig, ds_config: dict | 
             f"embeddings"
         )
     partition = pipeline_config.partition
-    if isinstance(partition, ExplicitCuts) and partition.cuts and partition.cuts[0] == 0:
+    first_only = pipeline_config.colocated_vision.first_stage_only
+    if (
+        isinstance(partition, ExplicitCuts)
+        and partition.cuts
+        and partition.cuts[0] == 0
+        and not first_only
+    ):
         raise ValidationError(
             "a first cut at 0 makes a vision-only first stage, which colocated vision "
             "leaves empty; cut after at least one block"
@@ -229,7 +235,7 @@ def _colocated_vision(model, pipeline_config: PipelineConfig, ds_config: dict | 
             f"colocated vision puts it on no stage; use ColocatedVision(compile=True)"
         )
     conf = ds_config if isinstance(ds_config, dict) else {}
-    kind = conf.get("optimizer", {}).get("type", "AdamW")
+    kind = (conf.get("optimizer") or {}).get("type", "AdamW")
     if kind.lower() not in VISION_OPTIMIZERS:
         raise ValidationError(f"colocated vision supports Adam, AdamW or SGD, got {kind!r}")
     names = tuple(n for n, _ in model.named_parameters() if n.startswith(module + "."))
@@ -239,6 +245,8 @@ def _colocated_vision(model, pipeline_config: PipelineConfig, ds_config: dict | 
         recompute=pipeline_config.colocated_vision.recompute,
         compile=pipeline_config.colocated_vision.compile,
         encode_per_microbatch=(pipeline_config.colocated_vision.encode_per_microbatch),
+        first_stage_only=first_only,
+        encode_chunk=pipeline_config.colocated_vision.encode_chunk,
     )
 
 
@@ -293,7 +301,7 @@ def lower(model, pipeline_config: PipelineConfig, ds_config: dict | None) -> Exe
     if clip > 0:
         raise ValidationError(
             f"gradient_clipping={clip} would clip each stage by its own gradient "
-            f"norm, which is not global-norm clipping; unsupported in v1 — set "
+            f"norm, which is not global-norm clipping; unsupported: set "
             f"gradient_clipping to 0 (rdsp also turns off DeepSpeed's default "
             f"of 1.0 for every stage)"
         )
@@ -339,7 +347,6 @@ def lower(model, pipeline_config: PipelineConfig, ds_config: dict | None) -> Exe
                 block_stop=part.block_stop,
                 num_gpus=grid.world,
                 ds_config_json=_stage_ds_config(ds_config, override, rows // grid.dp, part.index),
-                process_group_tag=f"stage{part.index}",
                 dp=grid.dp,
                 tp=grid.tp,
                 sp=grid.sp,
@@ -354,20 +361,6 @@ def lower(model, pipeline_config: PipelineConfig, ds_config: dict | None) -> Exe
                 ),
             )
         )
-
-    # a ConnectionOverride only asserts the conversion the layouts imply
-    for conn in pipeline_config.connection_overrides:
-        if conn.dest != conn.source + 1 or not 0 <= conn.source < n - 1:
-            raise ValidationError(
-                f"connection ({conn.source}->{conn.dest}) is not an adjacent forward "
-                f"edge of a {n}-stage pipeline"
-            )
-        derived = conversion_name(grids[conn.source], grids[conn.dest])
-        if conn.conversion is not None and conn.conversion != derived:
-            raise ValidationError(
-                f"connection {conn.source}->{conn.dest} declares conversion "
-                f"{conn.conversion!r} but the stage layouts require {derived!r}"
-            )
 
     connections = tuple(
         StageConnection(

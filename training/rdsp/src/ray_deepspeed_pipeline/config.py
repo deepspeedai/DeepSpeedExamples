@@ -143,38 +143,26 @@ class StageOverride:
 @dataclass(frozen=True)
 class ColocatedVision:
     """Run the vision encoder on every GPU of the pipeline instead of on the
-    first stage: each rank encodes a share of the step's images, the first
-    stage receives their features (see vision.py). For vision encoders whose
-    output enters the decoder only through the input embeddings (Qwen3.5;
-    not Qwen3-VL's deepstack). The encoder trains with a plain torch
-    optimizer (Adam/AdamW/SGD) built from the DeepSpeed config's optimizer
-    and scheduler, with fp32 master weights and optimizer state split over
-    all ranks. recompute: keep only each encoder block's input for backward.
-    compile: torch.compile each encoder block (shapes dynamic).
-    encode_per_microbatch: in training, encode each microbatch's images just ahead
-    of the pipeline's need and backpropagate them as soon as their gradients
-    exist, instead of all at the start and end of the step: a rank keeps
-    graphs for about 2 x stages microbatches' images instead of the step's,
-    but the encoder work lands inside the pipeline schedule (vision.py,
-    vision_schedule), which slows the step when the encoder is heavy."""
+    first stage (vision.py). Each rank encodes a share of the step's images
+    and sends the features to the first stage. Only for encoders whose output
+    enters the decoder through the input embeddings (Qwen3.5, not Qwen3-VL).
+    The encoder trains with a torch Adam/AdamW/SGD built from the DeepSpeed
+    config, its fp32 master weights and optimizer state split over all ranks.
+
+    recompute: recompute each encoder block in backward.
+    compile: torch.compile each encoder block.
+    encode_per_microbatch: encode and backpropagate each microbatch's images
+    inside the pipeline schedule instead of all at the start and end of the
+    step. Less memory; slower when the encoder is heavy.
+    first_stage_only: only the first stage's GPUs encode, each its own rows'
+    images, in batches rather than inside each microbatch's forward.
+    encode_chunk: with encode_per_microbatch, microbatches per encoder call."""
 
     recompute: bool = False
     compile: bool = False
     encode_per_microbatch: bool = False
-
-
-@dataclass(frozen=True)
-class ConnectionOverride:
-    """Declares the tensor conversion on the edge from stage `source` to
-    stage `source + 1` (identity, replicate-to-shard, shard-to-replicate or
-    shard-to-shard). The conversion is always derived from the two stages'
-    layouts; a declared one must match it, or lower() raises
-    ValidationError. Use it to make a layout's expectation explicit."""
-
-    source: int
-    dest: int
-    # None: derived from the two stages' layouts; if given, must match it.
-    conversion: str | None = None
+    first_stage_only: bool = False
+    encode_chunk: int = 1
 
 
 @dataclass(frozen=True)
@@ -186,7 +174,8 @@ class PipelineConfig:
     microbatches: microbatches per step; None takes the DeepSpeed config's
     gradient_accumulation_steps. stage_overrides: per-stage GPUs and
     parallelism (StageOverride); stages without one get 1 GPU.
-    colocated_vision, prefetch: see their comments below. Invalid
+    colocated_vision: run the vision encoder on every GPU (ColocatedVision).
+    prefetch: see its comment below. Invalid
     combinations raise ValidationError when the config is built or lowered,
     before any Ray actor exists."""
 
@@ -195,7 +184,6 @@ class PipelineConfig:
     schedule: str = "1f1b"
     microbatches: int | None = None
     stage_overrides: tuple[StageOverride, ...] = ()
-    connection_overrides: tuple[ConnectionOverride, ...] = ()
     colocated_vision: ColocatedVision | None = None
     # read the next training step's microbatches from the data iterator while
     # this step runs, and ship them to the stages ahead of time. The caller
@@ -205,11 +193,10 @@ class PipelineConfig:
 
     def __post_init__(self):
         object.__setattr__(self, "stage_overrides", tuple(self.stage_overrides))
-        object.__setattr__(self, "connection_overrides", tuple(self.connection_overrides))
         if self.stages < 1:
             raise ValidationError(f"stages must be >= 1, got {self.stages}")
         if self.schedule != "1f1b":
-            raise ValidationError(f"unsupported schedule {self.schedule!r}; v1 supports '1f1b'")
+            raise ValidationError(f"unsupported schedule {self.schedule!r}; rdsp runs '1f1b'")
         if self.microbatches is not None and self.microbatches < 1:
             raise ValidationError(f"microbatches must be positive, got {self.microbatches}")
         if not isinstance(
@@ -242,9 +229,12 @@ class PipelineConfig:
             raise ValidationError(
                 f"colocated_vision must be a ColocatedVision, got {type(self.colocated_vision)}"
             )
-        for connection in self.connection_overrides:
-            if not isinstance(connection, ConnectionOverride):
+        if self.colocated_vision is not None:
+            chunk = self.colocated_vision.encode_chunk
+            if not isinstance(chunk, int) or chunk < 1:
+                raise ValidationError(f"ColocatedVision.encode_chunk must be >= 1, got {chunk}")
+            if chunk > 1 and not self.colocated_vision.encode_per_microbatch:
                 raise ValidationError(
-                    "connection_overrides entries must be ConnectionOverride, "
-                    f"got {type(connection)}"
+                    "ColocatedVision.encode_chunk batches microbatches the encoder takes "
+                    "one at a time: it needs encode_per_microbatch=True"
                 )

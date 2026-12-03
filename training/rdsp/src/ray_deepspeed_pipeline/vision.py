@@ -27,18 +27,18 @@ from ray_deepspeed_pipeline.boundary import Grid, rank_coords
 from ray_deepspeed_pipeline.errors import StepFailed, ValidationError
 
 # attribute names Hugging Face vision-language models give their vision encoder
-_ENCODER_NAMES = ("visual", "vision_tower", "vision_model")
+ENCODER_NAMES = ("visual", "vision_tower", "vision_model")
 
 
 def find_vision_encoder(model: nn.Module) -> str:
     """Module path of the model's vision encoder (e.g. "model.visual")."""
     for name, module in model.named_modules():
         has_params = next(module.parameters(), None) is not None
-        if name.rsplit(".", 1)[-1] in _ENCODER_NAMES and has_params:
+        if name.rsplit(".", 1)[-1] in ENCODER_NAMES and has_params:
             return name
     raise ValidationError(
         f"{type(model).__name__} has no vision encoder (a module named one of "
-        f"{_ENCODER_NAMES}); colocated vision needs one"
+        f"{ENCODER_NAMES}); colocated vision needs one"
     )
 
 
@@ -101,10 +101,13 @@ class PrecomputedVision(nn.Module):
 @dataclass(frozen=True)
 class VisionLayout:
     """first: the first stage's rank grid; world: ranks over all stages
-    (global rank = stage offset + stage-local rank, the first stage first)."""
+    (global rank = stage offset + stage-local rank, the first stage first);
+    first_stage_only: every image is encoded by the first-stage cell that
+    needs it, none by the other stages (ColocatedVision.first_stage_only)."""
 
     first: Grid
     world: int
+    first_stage_only: bool = False
 
 
 # share of a fair split each first-stage cell encodes itself: enough to start
@@ -120,7 +123,9 @@ def _owners(images: list, layout: VisionLayout, cell_rows: int, cell_ranks) -> d
     which are idle while the pipeline fills, the last stage's ranks first."""
     # last stage first: it finishes its pipeline work first, and the first
     # microbatches' feature gradients are the first to come back
-    others = list(range(layout.world - 1, layout.first.world - 1, -1))
+    others = (
+        [] if layout.first_stage_only else list(range(layout.world - 1, layout.first.world - 1, -1))
+    )
     own_first = int(len(images) / layout.world * _FIRST_STAGE_SHARE) if others else len(images)
     owner, taken, rest = {}, {}, []
     for image, _, row in images:
@@ -183,7 +188,7 @@ def route_images(inputs: list, layout: VisionLayout, rank: int) -> dict:
     return {"own": own, "need": need, "own_mb": own_mb}
 
 
-def vision_schedule(ops: list, microbatches, n_stages: int):
+def vision_schedule(ops: list, microbatches, n_stages: int, chunk: int = 1):
     """When a rank encodes and backpropagates its images of each microbatch
     during a training step, so that it keeps a graph for only about
     2 x n_stages microbatches' images instead of the whole step's. ops: the
@@ -195,15 +200,20 @@ def vision_schedule(ops: list, microbatches, n_stages: int):
     first stage may run that far ahead, and encoding early never blocks (the
     features leave over asynchronous sends). It is backpropagated before the
     forward of m + n_stages: in 1F1B the first stage has done m's backward,
-    and sent its feature gradients, before any stage starts that forward."""
+    and sent its feature gradients, before any stage starts that forward.
+
+    chunk: microbatches taken together, in order, so one encoder call (and
+    one backward) covers their images; a chunk is encoded when its first
+    microbatch would be and backpropagated when its last one would be."""
     forward = {mb: i for i, (kind, mb, _) in enumerate(ops) if kind == "forward"}
+    ordered = sorted(microbatches)
     before, end = {}, []
-    for m in sorted(microbatches):
-        before.setdefault(forward[max(0, m - n_stages)], ([], []))[1].append(m)
-        if m + n_stages in forward:
-            before.setdefault(forward[m + n_stages], ([], []))[0].append(m)
+    for group in (ordered[i : i + chunk] for i in range(0, len(ordered), chunk)):
+        before.setdefault(forward[max(0, group[0] - n_stages)], ([], []))[1].extend(group)
+        if group[-1] + n_stages in forward:
+            before.setdefault(forward[group[-1] + n_stages], ([], []))[0].extend(group)
         else:
-            end.append(m)
+            end.extend(group)
     return before, end
 
 
@@ -216,7 +226,7 @@ def _optimizer(params, ds_config: dict):
     """The DeepSpeed config's optimizer as a torch optimizer (Adam, AdamW or
     SGD; DeepSpeed's Adam is AdamW unless adam_w_mode is off), plus its LR
     scheduler as DeepSpeed would build it."""
-    opt = ds_config.get("optimizer", {})
+    opt = ds_config.get("optimizer") or {}
     kind, args = opt.get("type", "AdamW"), dict(opt.get("params", {}))
     if kind.lower() not in VISION_OPTIMIZERS or args.pop("adam_w_mode", True) is False:
         raise ValidationError(f"colocated vision supports Adam, AdamW or SGD, got {kind!r}")
@@ -257,7 +267,7 @@ class ColocatedVisionEngine:
     def __init__(self, tower: VisionTower, ds_config: dict, device: torch.device):
         self.tower = tower.to(device)
         self.device = device
-        bf16 = ds_config.get("bf16", {}).get("enabled", False)
+        bf16 = (ds_config.get("bf16") or {}).get("enabled", False)
         self.autocast = torch.bfloat16 if bf16 else None
         self._config = ds_config
         self._params = [p for p in self.tower.module.parameters() if p.requires_grad]

@@ -31,8 +31,7 @@ def take_microbatch_entries(data_iter, n: int) -> list[tuple]:
             ) from None
         if not isinstance(entry, (tuple, list)) or len(entry) != 2:
             raise ValidationError(
-                f"entry {i} violates the v1 data contract: expected a 2-tuple "
-                f"(inputs, labels), got {type(entry).__name__} "
+                f"entry {i} is not an (inputs, labels) pair: got {type(entry).__name__} "
                 f"of length {len(entry) if hasattr(entry, '__len__') else '?'}"
             )
         entries.append((entry[0], entry[1]))

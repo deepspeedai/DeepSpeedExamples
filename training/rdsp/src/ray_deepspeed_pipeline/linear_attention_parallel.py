@@ -100,6 +100,7 @@ def _split(layer: nn.Module, rank: int, world: int, group) -> None:
         layer.conv_dim = len(qkv)
 
     layer.norm.weight.register_hook(functools.partial(_summed, group=group))
+    layer._rdsp_input_group = group  # tp_input_grads: whose input projections may share this
     layer.register_forward_pre_hook(
         functools.partial(_sum_input_grad, group=group), with_kwargs=True
     )
@@ -113,6 +114,8 @@ def _summed(grad: torch.Tensor, group) -> torch.Tensor:
 
 
 def _sum_input_grad(module, args, kwargs, group):
+    if getattr(module, "_rdsp_joint_inputs", False):  # tp_input_grads does it
+        return None
     if "hidden_states" in kwargs:
         kwargs = dict(
             kwargs, hidden_states=SumGradOverRanks.apply(kwargs["hidden_states"], group())

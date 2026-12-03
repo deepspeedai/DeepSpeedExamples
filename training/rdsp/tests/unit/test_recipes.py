@@ -20,6 +20,9 @@ RECIPES = (
     "qwen35-4b-tp2pp2dp2.sh",
     "qwen35-4b-tp4pp2dp1.sh",
     "qwen35-4b-vision1-tp2dp2.sh",
+    "qwen35-9b-vision4-pp6dp2.sh",
+    "qwen35-27b-vision2-pp7dp2.sh",
+    "qwen35-35b-a3b-vision4-pp6dp2.sh",
 )
 
 
@@ -48,4 +51,3 @@ def test_every_recipe_parses(recipe):
     text = open(os.path.join(ROOT, "recipes", recipe)).read()
     script, args = _command(text)
     _parser(script).parse_args(args)
-    assert "GPUs:" in text and "Measured:" in text

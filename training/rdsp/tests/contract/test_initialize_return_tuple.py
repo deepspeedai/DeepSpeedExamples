@@ -9,7 +9,7 @@ from conftest import simple_loss_fn
 from torch.utils.data import DataLoader
 
 import ray_deepspeed_pipeline as rdsp
-from ray_deepspeed_pipeline.errors import UnsupportedInV1, ValidationError
+from ray_deepspeed_pipeline.errors import UnsupportedFeature, ValidationError
 
 
 def _init(model, pipeline_config, **overrides):
@@ -37,14 +37,14 @@ def test_third_element_none_without_training_data(fake_coordinator, tiny_model, 
 
 def test_preconstructed_optimizer_rejected(fake_coordinator, tiny_model, pipeline_config):
     opt = torch.optim.AdamW(tiny_model.parameters())
-    with pytest.raises(UnsupportedInV1):
+    with pytest.raises(UnsupportedFeature):
         _init(tiny_model, pipeline_config, optimizer=opt)
 
 
 def test_preconstructed_scheduler_rejected(fake_coordinator, tiny_model, pipeline_config):
     opt = torch.optim.AdamW(tiny_model.parameters())
     sched = torch.optim.lr_scheduler.StepLR(opt, step_size=1)
-    with pytest.raises(UnsupportedInV1):
+    with pytest.raises(UnsupportedFeature):
         _init(tiny_model, pipeline_config, lr_scheduler=sched)
 
 
@@ -72,13 +72,13 @@ def test_all_model_parameters_accepted(fake_coordinator, tiny_model, pipeline_co
 def test_parameter_subsets_and_groups_rejected(fake_coordinator, tiny_model, pipeline_config):
     """Each stage optimizes every parameter it owns; anything narrower would be
     silently ignored, so it is refused."""
-    with pytest.raises(UnsupportedInV1, match="subsets"):
+    with pytest.raises(UnsupportedFeature, match="subsets"):
         _init(tiny_model, pipeline_config, model_parameters=tiny_model[0].parameters())
     groups = [
         {"params": list(tiny_model[0].parameters()), "lr": 0.1},
         {"params": list(tiny_model[2].parameters())},
     ]
-    with pytest.raises(UnsupportedInV1, match="groups"):
+    with pytest.raises(UnsupportedFeature, match="groups"):
         _init(tiny_model, pipeline_config, model_parameters=groups)
 
 

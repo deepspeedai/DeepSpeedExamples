@@ -18,6 +18,7 @@ calls the pass-through blocks after its range, so it records each one's
 arguments; blocks sharing the same tensors are sent as one group.
 """
 
+import contextlib
 import copy
 import json
 import os
@@ -145,6 +146,26 @@ def _unpack(extras: dict) -> dict:
         for block in blocks.split("+"):
             per_block.setdefault(int(block), {})[name] = t
     return per_block
+
+
+@contextlib.contextmanager
+def _no_packed_rows():
+    """Hugging Face's mask setup without its search for several sequences packed in one row,
+    which reads a value back from the GPU in every forward."""
+    try:
+        from transformers import masking_utils
+    except ImportError:
+        yield
+        return
+    real = getattr(masking_utils, "find_packed_sequence_indices", None)
+    if real is None:  # a version that does not search
+        yield
+        return
+    masking_utils.find_packed_sequence_indices = lambda position_ids: None
+    try:
+        yield
+    finally:
+        masking_utils.find_packed_sequence_indices = real
 
 
 class HFModelStage(nn.Module):
@@ -290,7 +311,10 @@ class HFModelStage(nn.Module):
                 kw["position_ids"] = position_ids
             try:
                 if not self.is_first:
-                    out = self.model(inputs_embeds=self._setup_input(x), **kw)
+                    # positions here are the row's own (a shard's, under sequence
+                    # parallelism): nothing packed; the masks blocks get come from upstream
+                    with _no_packed_rows():
+                        out = self.model(inputs_embeds=self._setup_input(x), **kw)
                 elif isinstance(x, dict):
                     out = self.model(**x, **kw)
                 else:
@@ -517,3 +541,25 @@ def load_meta_parameters(stage: nn.Module, weights_dir: str | None) -> None:
                 stage.get_submodule(module_name)._parameters[leaf] = nn.Parameter(
                     value, requires_grad=param.requires_grad
                 )
+    if isinstance(stage, HFModelStage):
+        _tie_embeddings(stage.model)
+
+
+def ties_embeddings(model: nn.Module) -> bool:
+    """Whether the model's config shares one weight between the input embedding and the
+    output head (tie_word_embeddings, on the text config where there is one)."""
+    config = getattr(model, "config", None)
+    text = config.get_text_config() if hasattr(config, "get_text_config") else config
+    return bool(getattr(text, "tie_word_embeddings", False))
+
+
+def _tie_embeddings(model: nn.Module) -> None:
+    """Share the input embedding's weight with the output head when the config ties them and
+    this stage holds both. A model built under init_empty_weights is not tied, and loading
+    fills the head from the embedding's tensor as a copy of its own."""
+    if not ties_embeddings(model):
+        return
+    embedding, head = model.get_input_embeddings(), model.get_output_embeddings()
+    if head is None or isinstance(embedding, _Unowned) or isinstance(head, _Unowned):
+        return
+    head.weight = embedding.weight

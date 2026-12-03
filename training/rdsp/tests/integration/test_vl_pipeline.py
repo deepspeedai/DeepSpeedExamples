@@ -458,6 +458,31 @@ def test_colocated_vision_matches_unsplit_model(
     assert got == pytest.approx(expected, rel=1e-4)
 
 
+@needs_qwen3_5
+@pytest.mark.parametrize(
+    "colocated",
+    [
+        rdsp.ColocatedVision(first_stage_only=True),
+        rdsp.ColocatedVision(first_stage_only=True, encode_per_microbatch=True, encode_chunk=2),
+    ],
+    ids=["whole-step", "chunks-of-2"],
+)
+def test_first_stage_vision_batches_match_unsplit_model(ray_ctx, stub_engines, colocated):
+    """A vision-only first stage (first cut at 0, 2 data-parallel ranks) whose encoder runs
+    batched: each rank encodes its own rows' images several microbatches at a time instead
+    of once per microbatch, and trains as the unsplit model does."""
+    model, reference = qwen3_5_vl_pair(seed=8)
+    expected = unsplit_losses(reference, make_batches(), steps=3)
+    got = pipelined_losses(
+        model,
+        (0, 3),
+        steps=3,
+        overrides=(StageOverride(stage=0, num_gpus=2),),
+        colocated_vision=colocated,
+    )
+    assert got == pytest.approx(expected, rel=1e-4)
+
+
 def test_prefetch_matches_unsplit_model(ray_ctx, stub_engines):
     """Reading the next step ahead changes when data moves, not what trains."""
     torch.manual_seed(0)
