@@ -1,0 +1,46 @@
+[arctic prime-rl] grading-policy patch skipped: ModuleNotFoundError("No module named 'verifiers'")
+modeling class ranges found: modeling_qwen3_5.py=24, modeling_qwen3.py=11
+
+######## snapshots/offload_q35_9b.pickle
+events=100884  step-local trace peak=29.94 GiB  at event 93826 while allocating in component=gdn phase=backward
+  peak allocation stack (innermost first): gated_delta_rule/wy_fast.py:prepare_wy_repr_bwd:321 <- fla/backends.py:wrapper:200 <- _dynamo/eval_frame.py:_fn:1548 <- gated_delta_rule/chunk.py:chunk_gated_delta_rule_bwd:233 <- gated_delta_rule/chunk.py:backward:362 <- amp/autocast_mode.py:decorate_bwd:527 <- utils/decorators.py:wrapper:152 <- autograd/function.py:apply:366
+
+  [highest live total reached while each component/phase allocated]
+  component          phase      peak live GiB   allocs  GiB allocated
+  gdn                backward           29.94      648          545.1
+  gdn                recompute          27.62      744          505.6
+  norm               recompute          24.16      294          305.0
+  mlp                recompute          24.16     4640          396.0
+  deepspeed          zero_grads         22.69     7920          104.8
+  other              backward           22.69     6944          540.0
+  mlp                backward           22.53     4608          360.0
+  gdn                forward            22.15      772          505.6
+  norm               backward           21.92      390          159.7
+  other              forward            18.56     1034          449.2
+  full_attention     backward           18.50       72           42.2
+  full_attention     recompute          17.73      240          113.7
+  full_attention     forward            11.85      253          113.7
+  norm               forward            11.30      298          309.5
+  mlp                forward             7.91     4640          396.0
+  lm_head_loss       forward             7.21       13            4.9
+  other              recompute           6.60       63           69.8
+  lm_head_loss       backward            4.18        5            2.3
+  deepspeed          forward             1.94       17            0.0
+  deepspeed          backward            1.93        2            0.0
+  text_model         forward             1.34       19            0.4
+  embedding          forward             1.13        1            1.1
+  deepspeed          optimizer           0.00        3            0.0
+
+  [live at the global peak, grouped by who allocated it]
+  gdn                backward        17.05 GiB
+  gdn                recompute        6.29 GiB
+  other              recompute        3.38 GiB
+  norm               recompute        1.13 GiB
+  norm               backward         1.12 GiB
+  deepspeed          zero_grads       0.93 GiB
+  text_model         forward          0.04 GiB
+  deepspeed          forward          0.00 GiB
+  gdn                forward          0.00 GiB
+  full_attention     forward          0.00 GiB
+  deepspeed          backward         0.00 GiB
+  lm_head_loss       forward          0.00 GiB

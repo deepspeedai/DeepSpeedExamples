@@ -1,0 +1,44 @@
+[arctic prime-rl] grading-policy patch skipped: ModuleNotFoundError("No module named 'verifiers'")
+modeling class ranges found: modeling_qwen3_5.py=24, modeling_qwen3.py=11
+
+######## snapshots/offload_q3_4b.pickle
+events=237488  step-local trace peak=41.00 GiB  at event 230485 while allocating in component=full_attention phase=backward
+  peak allocation stack (innermost first): torch/_ops.py:__call__:1350 <- site-packages/flash_attn_interface.py:_flash_attn_backward:285 <- _library/custom_ops.py:wrapped_fn:503 <- _dynamo/eval_frame.py:_fn:1548 <- torch/_compile.py:inner:54 <- _library/custom_ops.py:backend_impl:442 <- torch/_ops.py:redispatch:925 <- _library/custom_ops.py:adinplaceorview_impl:829
+
+  [highest live total reached while each component/phase allocated]
+  component          phase      peak live GiB   allocs  GiB allocated
+  full_attention     backward           41.00      324          556.5
+  mlp                recompute          32.45    15012          979.9
+  other              backward           30.93    22500         1018.3
+  deepspeed          zero_grads         30.90     7491           45.9
+  mlp                backward           30.82    14976          906.8
+  norm               recompute          28.39      288          294.9
+  decoder_layer      recompute          28.39       36           73.1
+  norm               backward           26.36      437            4.2
+  other              forward            26.36      378          489.7
+  full_attention     recompute          26.36     1116          367.9
+  full_attention     forward            16.46     1116          367.9
+  norm               forward            12.86      290          296.9
+  mlp                forward            12.40    15012          979.9
+  decoder_layer      forward            10.37       72          146.2
+  other              recompute           9.99       36           71.1
+  lm_head_loss       forward             7.32       12            5.1
+  lm_head_loss       backward            2.97        5            2.0
+  text_model         forward             2.95       18            1.3
+  deepspeed          forward             2.25        9            0.0
+  embedding          forward             2.04        1            2.0
+  deepspeed          backward            0.94        2            0.0
+  deepspeed          optimizer           0.00        3            0.0
+
+  [live at the global peak, grouped by who allocated it]
+  full_attention     backward        15.46 GiB
+  full_attention     recompute        8.18 GiB
+  norm               recompute        6.16 GiB
+  other              forward          5.28 GiB
+  other              recompute        4.06 GiB
+  deepspeed          zero_grads       0.93 GiB
+  lm_head_loss       forward          0.72 GiB
+  text_model         forward          0.20 GiB
+  deepspeed          forward          0.01 GiB
+  full_attention     forward          0.00 GiB
+  deepspeed          backward         0.00 GiB

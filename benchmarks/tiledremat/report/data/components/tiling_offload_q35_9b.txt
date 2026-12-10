@@ -1,0 +1,50 @@
+[arctic prime-rl] grading-policy patch skipped: ModuleNotFoundError("No module named 'verifiers'")
+modeling class ranges found: modeling_qwen3_5.py=24, modeling_qwen3.py=11
+
+######## snapshots/tiling_offload_q35_9b.pickle
+events=457504  step-local trace peak=14.47 GiB  at event 436002 while allocating in component=norm phase=recompute
+  peak allocation stack (innermost first): gpu/vllm_rounding.py:forward:118 <- gpu/qwen3_5_dense_parity.py:_fused_add_rms_norm:254 <- gpu/qwen3_5_dense_parity.py:_decoder_layer_forward:360 <- modules/module.py:_call_impl:1794 <- modules/module.py:_wrapped_call_impl:1783 <- utils/checkpoint.py:recompute_fn:1962 <- utils/checkpoint.py:_run_fn_with_dynamo_disabled:1336 <- _dynamo/eval_frame.py:_fn:1548
+
+  [highest live total reached while each component/phase allocated]
+  component          phase      peak live GiB   allocs  GiB allocated
+  norm               recompute          14.47     1854          325.3
+  mlp                recompute          14.47     4640          396.0
+  deepspeed          zero_grads         13.82     6315           88.6
+  other              backward           13.00     6944          540.0
+  mlp                backward           12.85     4608          360.0
+  norm               backward           12.24     1606          159.7
+  tiled_remat_glue   recompute          11.10     9408           36.2
+  gdn                recompute          10.77    37440         1011.2
+  gdn                backward           10.32    12960          545.2
+  full_attention     recompute          10.24     9600          227.4
+  norm               forward            10.16     1058          309.5
+  tiled_remat_glue   zero_grads          9.85     1605           16.2
+  full_attention     backward            9.68     1440           42.3
+  tiled_remat_glue   backward            9.66    19712          516.5
+  tiled_remat_glue   forward             7.91     5000           36.1
+  mlp                forward             7.91     4640          396.0
+  gdn                forward             7.59    18720          505.6
+  lm_head_loss       forward             7.21       13            4.9
+  full_attention     forward             7.05     4813          113.7
+  other              recompute           6.60       63           69.8
+  other              forward             6.47       50           42.6
+  lm_head_loss       backward            4.18        5            2.3
+  deepspeed          forward             1.94        8            0.0
+  deepspeed          backward            1.93        2            0.0
+  text_model         forward             1.34       19            0.4
+
+  [live at the global peak, grouped by who allocated it]
+  norm               recompute        6.75 GiB
+  other              recompute        3.38 GiB
+  norm               backward         1.12 GiB
+  other              forward          1.12 GiB
+  tiled_remat_glue   recompute        1.12 GiB
+  deepspeed          zero_grads       0.93 GiB
+  text_model         forward          0.04 GiB
+  deepspeed          forward          0.00 GiB
+  tiled_remat_glue   forward          0.00 GiB
+  tiled_remat_glue   zero_grads       0.00 GiB
+  full_attention     forward          0.00 GiB
+  gdn                recompute        0.00 GiB
+  deepspeed          backward         0.00 GiB
+  lm_head_loss       forward          0.00 GiB
