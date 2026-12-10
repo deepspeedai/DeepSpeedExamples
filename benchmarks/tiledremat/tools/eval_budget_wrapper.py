@@ -4,7 +4,7 @@
 # Also widens the harness's worker-rebuild retry, for our wall searches only. After an out-of-memory probe the harness
 # kills the worker and rebuilds it on the same GPU, retrying while the old actor still holds GPU memory, but only for
 # OutOfMemoryError. A new worker can fail earlier, creating its CUDA context in set_device, with a CUDA AcceleratorError
-# ("CUDA error: out of memory"); that aborted the Qwen3.5-27B gc and offload searches. During a rebuild that error is
+# ("CUDA error: out of memory"); that aborted the Qwen3.5-27B ac and offload searches. During a rebuild that error is
 # retried too. Probe failures keep the harness's own class-only rule.
 import sys
 

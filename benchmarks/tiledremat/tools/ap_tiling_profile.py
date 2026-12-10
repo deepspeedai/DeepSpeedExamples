@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # DeepSpeed Team
-"""Profile where one AP forward_backward spends GPU time, by kernel category, for the gc and tiling arms.
+"""Profile where one AP forward_backward spends GPU time, by kernel category, for the ac and tiling arms.
 
 Port of the ap_memsnap_pr484head.py flow (PR-head harness: pack_exact_length, ev._build_worker). Runs one warmup step and
 one unprofiled timed step, then one forward_backward under torch.profiler inside the worker. Reports per kernel category:

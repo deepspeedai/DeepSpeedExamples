@@ -4,11 +4,12 @@
 #
 # Max packed sequence length (wall) per model and arm: climb by 1.25x from a start length, then bisect to 8K tokens.
 # Starts default to the latest-stack walls on one H200; set START_SCALE (e.g. 0.8) to start below them on other GPUs.
+# Arm "ac" runs as the harness arm "gc".
 # Set MAX_PROBES=1 to only re-probe each wall (step time, peak HBM and host RSS at the wall).
 # Results: $OUT_DIR/walls/<arm>_<tag>.json
 source "$(dirname "$0")/common.sh"
 mkdir -p "$OUT_DIR/walls"
-# model:tag:gc:tiling:offload:tiling_offload (walls on one H200, 139.8 GiB)
+# model:tag:ac:tiling:offload:tiling_offload (walls on one H200, 139.8 GiB)
 WALLS=(
     "Qwen/Qwen3.5-4B:q35_4b:270336:368640:688128:1988438" "Qwen/Qwen3-4B:q3_4b:491520:603192:1346560:2601768"
     "Qwen/Qwen3-8B:q3_8b:327680:364544:1094656:1569792" "Qwen/Qwen3.5-9B:q35_9b:180224:212992:591872:1261568"

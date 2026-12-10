@@ -29,7 +29,7 @@ export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True PYTORCH_ALLOC_CONF=expan
 export ARCTIC_FUSED_ADD_RMS_NORM="${ARCTIC_FUSED_ADD_RMS_NORM:-1}"
 echo "DS=$(git -C "$DS_DIR" rev-parse --short HEAD) AP=$(git -C "$AP_DIR" rev-parse --short HEAD) GPU=$CUDA_VISIBLE_DEVICES OUT=$OUT_DIR"
 
-# The six models, with the gc length used for the speed and component runs (the longest length gc reaches with a
+# The six models, with the ac length used for the speed and component runs (the longest length ac reaches with a
 # peak at or under ~120 GiB on one H200) and the latest-stack walls (tokens) as search starts: model:tag:gc_len.
 MODELS=(
     "Qwen/Qwen3.5-4B:q35_4b:229376" "Qwen/Qwen3-4B:q3_4b:425984" "Qwen/Qwen3-8B:q3_8b:278528"

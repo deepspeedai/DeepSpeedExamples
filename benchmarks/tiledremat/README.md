@@ -6,12 +6,12 @@ SFT samples. Each run compares four activation-memory arms:
 
 | arm | what it does |
 |---|---|
-| `gc` | gradient checkpointing per decoder layer |
-| `tiling` | `gc` plus tiled rematerialization of the sequence mixer (softmax attention, or GatedDeltaNet in hybrid models), with `tile_forward` |
-| `offload` | `gc` with each layer's checkpoint boundary offloaded to pinned host memory |
+| `ac` | activation checkpointing per decoder layer (`--arm gc` on the harness) |
+| `tiling` | `ac` plus tiled rematerialization of the sequence mixer (softmax attention, or GatedDeltaNet in hybrid models), with `tile_forward` |
+| `offload` | `ac` with each layer's checkpoint boundary offloaded to pinned host memory |
 | `tiling_offload` | both |
 
-Tiled MLP (4K-token chunks) and fused linear cross-entropy are on in every arm, `gc` included.
+Tiled MLP (4K-token chunks) and fused linear cross-entropy are on in every arm, `ac` included. The arm is named `ac` in these docs to keep it apart from PyTorch garbage collection; the eval harness still takes `--arm gc`.
 
 Models: Qwen3-4B, Qwen3-8B, Qwen3-32B (dense) and Qwen3.5-4B, Qwen3.5-9B, Qwen3.5-27B (hybrid GatedDeltaNet with fp32
 parity norms).
@@ -32,7 +32,7 @@ parity norms).
 
 | script | measures |
 |---|---|
-| `run_speed.sh` | step time of the four arms at each model's gc length |
+| `run_speed.sh` | step time of the four arms at each model's ac length |
 | `run_walls.sh` | max sequence length per model and arm (climb 1.25×, then bisect to 8K tokens); `MAX_PROBES=1` only re-probes each wall (step time, peak HBM, host RSS); `START_SCALE` scales the start lengths for other GPUs |
 | `run_components.sh` | one CUDA memory snapshot per model and arm, broken down by component |
 | `run_fwd_bwd_profile.sh` | forward + backward time, GPU busy and idle, kernel categories and peak HBM, fused norm off and on |

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # DeepSpeed Team
 #
-# HBM breakdown by component: one CUDA memory snapshot per model and arm at the model's gc length, attributed to
+# HBM breakdown by component: one CUDA memory snapshot per model and arm at the model's ac length, attributed to
 # checkpoint boundaries, GDN / attention / MLP / norm working sets, loss and ZeRO buffers by tools/profile_components.py.
 # Snapshots go to SNAP_DIR (default /tmp/tiledremat_snapshots; several GB each). Results: $OUT_DIR/components/*.txt
 source "$(dirname "$0")/common.sh"
