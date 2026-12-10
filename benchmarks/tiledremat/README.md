@@ -34,7 +34,7 @@ parity norms).
 |---|---|
 | `run_speed.sh` | step time of the four arms at each model's gc length |
 | `run_walls.sh` | max sequence length per model and arm (climb 1.25×, then bisect to 8K tokens); `MAX_PROBES=1` only re-probes each wall (step time, peak HBM, host RSS); `START_SCALE` scales the start lengths for other GPUs |
-| `run_host_budget.sh` | offload and tiling + offload walls under a per-GPU host budget (`NODE_HOST_GB`, `GPUS_PER_NODE`); `KEEP_LAST` for partial offload; `PIN_BACKEND=torch\|native` |
+| `run_host_budget.sh` | offload and tiling + offload walls under a per-GPU host budget (`NODE_HOST_GB`, `GPUS_PER_NODE`) |
 | `run_components.sh` | one CUDA memory snapshot per model and arm, broken down by component |
 | `run_fwd_bwd_profile.sh` | forward + backward time, GPU busy and idle, kernel categories and peak HBM, fused norm off and on |
 
@@ -54,7 +54,6 @@ memory to be released between runs.
 
 ## Notes
 
-- `KEEP_LAST` (partial offload) needs the `DS_ACT_OFFLOAD_KEEP_LAST` setting in
-  `deepspeed/runtime/activation_checkpointing/hf_tiled_rematerialization.py`. It is not yet on the DeepSpeed branch.
-- With the default `PIN_BACKEND=torch`, PyTorch's caching host allocator rounds every pinned buffer up to a power of two;
-  `PIN_BACKEND=native` uses DeepSpeed's own pinning, which sizes buffers exactly.
+- The offload arms use Arctic Platform's own activation-offload engine. Its pinned host buffers come from PyTorch's caching
+  host allocator, which rounds each one up to a power of two, so the host memory `run_host_budget.sh` measures includes
+  that rounding.
