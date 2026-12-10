@@ -62,15 +62,3 @@ try:
 except AcceleratorError:
     pass
 print("WRAPPER_RETRY_OK")
-
-# Host budget: a passing probe over budget fails, under budget passes, and real failures pass through unchanged.
-# The wrapper reads its budget globals at call time; set them directly (reloading the module would re-wrap the
-# already-wrapped harness functions in the same namespace and recurse).
-w.HOST_BUDGET_GIB = 100.0
-w.HOST_BASELINE_GIB = 50.0
-pf = w.harness._probe_failure
-assert pf(None, [1.0, 1.0], {"host_rss_gib": 160.0, "peak_gpu_mib": 1.0}, None) == "host_over_budget"
-assert pf(None, [1.0, 1.0], {"host_rss_gib": 140.0, "peak_gpu_mib": 1.0}, None) is None
-assert pf("gpu_oom", [], None, None) == "gpu_oom"
-assert w.harness._needs_worker_rebuild("host_over_budget")
-print("WRAPPER_HOST_BUDGET_OK")

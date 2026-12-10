@@ -34,7 +34,6 @@ parity norms).
 |---|---|
 | `run_speed.sh` | step time of the four arms at each model's gc length |
 | `run_walls.sh` | max sequence length per model and arm (climb 1.25×, then bisect to 8K tokens); `MAX_PROBES=1` only re-probes each wall (step time, peak HBM, host RSS); `START_SCALE` scales the start lengths for other GPUs |
-| `run_host_budget.sh` | offload and tiling + offload walls under a per-GPU host budget (`NODE_HOST_GB`, `GPUS_PER_NODE`) |
 | `run_components.sh` | one CUDA memory snapshot per model and arm, broken down by component |
 | `run_fwd_bwd_profile.sh` | forward + backward time, GPU busy and idle, kernel categories and peak HBM, fused norm off and on |
 
@@ -45,15 +44,13 @@ memory to be released between runs.
 
 | file | purpose |
 |---|---|
-| `tools/eval_budget_wrapper.py` | runs `python -m arctic_platform.sft.eval` with the tiled-remat token budget overridden. During a worker rebuild it also retries a CUDA-context out-of-memory error. `EVAL_HOST_BUDGET_GIB` / `EVAL_HOST_BASELINE_GIB` set an optional per-GPU host budget |
-| `tools/test_eval_wrapper_retry.py` | checks the wrapper's rebuild retry and host-budget rule against the harness, with fake errors |
+| `tools/eval_budget_wrapper.py` | runs `python -m arctic_platform.sft.eval` with the tiled-remat token budget overridden. During a worker rebuild it also retries a CUDA-context out-of-memory error |
+| `tools/test_eval_wrapper_retry.py` | checks the wrapper's rebuild retry against the harness, with fake errors |
 | `tools/ap_tiling_profile.py` | torch.profiler breakdown of one forward + backward, with an unprofiled timed step and peak memory |
 | `tools/ap_memsnap_pr484head.py` | CUDA memory snapshot of one training step at a fixed packed length |
 | `tools/profile_components.py` | attributes a snapshot's memory at the step peak to model components and training phases |
-| `tools/ap_kernel_sites.py` | counts kernel-launching aten ops per Python call site in one forward + backward |
 
 ## Notes
 
-- The offload arms use Arctic Platform's own activation-offload engine. Its pinned host buffers come from PyTorch's caching
-  host allocator, which rounds each one up to a power of two, so the host memory `run_host_budget.sh` measures includes
-  that rounding.
+- The offload arms use Arctic Platform's own activation-offload engine, which keeps each layer's checkpoint boundary in
+  pinned host memory. The results these scripts produce assume one GPU with the whole node's host memory behind it.
