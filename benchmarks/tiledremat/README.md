@@ -52,5 +52,5 @@ memory to be released between runs.
 
 ## Notes
 
-- The offload arms use Arctic Platform's own activation-offload engine, which keeps each layer's checkpoint boundary in
-  pinned host memory. The results these scripts produce assume one GPU with the whole node's host memory behind it.
+- The offload arms use Arctic Platform's own activation-offload engine (`activation_offload.engine: arctic`), which keeps
+  each layer's checkpoint boundary in pinned host memory.
