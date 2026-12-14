@@ -1,0 +1,20 @@
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.ruff_cache/
+.cache/
+.DS_Store
+*.egg-info/
+dist/
+build/
+
+# what the bench/ scripts write when they run stays local: logs, profiles, prep output
+bench/**/logs*/
+*.log
+*.out
+*.sqlite
+*.nsys-rep
+*.qdrep
+*.pt.trace.json
+*.dmon
