@@ -47,9 +47,7 @@ def test_save(file, buffer, args):
 def test_ds_mock_save(file, buffer, args):
     st = time.time()
     ds_mock_writer = MockFileWriter(file)
-    torch.save(f=ds_mock_writer,
-               obj=buffer,
-               _use_new_zipfile_serialization=args.zipfile)
+    ds_mock_writer.save(buffer, use_zipfile=args.zipfile)
     ds_mock_writer.close()  # Force flush to storage
     write_sec = time.time() - st
     if not args.no_statistics:
@@ -60,9 +58,7 @@ def test_ds_mock_save(file, buffer, args):
 def test_ds_py_save(file, buffer, args):
     st = time.time()
     ds_py_writer = PyFileWriter(file)
-    torch.save(f=ds_py_writer,
-               obj=buffer,
-               _use_new_zipfile_serialization=args.zipfile)
+    ds_py_writer.save(buffer, use_zipfile=args.zipfile)
     ds_py_writer.close()  # Force flush to storage
     write_sec = time.time() - st
     if not args.no_statistics:
@@ -100,9 +96,10 @@ def _test_ds_fast_save(file, buffer, args, use_gds):
 
     ds_fast_writer = FastFileWriter(file_path=file,
                                     config=fast_writer_config)
-    torch.save(f=ds_fast_writer,
-               obj=buffer,
-               _use_new_zipfile_serialization=args.zipfile)
+    # With --zipfile and a CPU pinned buffer, save() writes the zip file's tensor data through the pinned buffer with
+    # DeepNVMe, in parallel, without any change to torch. Otherwise (legacy format, or --gpu with GDS) it falls back to
+    # torch.save() with the writer as the file object.
+    ds_fast_writer.save(buffer, use_zipfile=args.zipfile)
     ds_fast_writer.close()  # Force flush to storage
     write_sec = time.time() - st
     if not args.no_statistics:

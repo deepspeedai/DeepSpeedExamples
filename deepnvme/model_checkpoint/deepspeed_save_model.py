@@ -79,11 +79,9 @@ def test_save(tag, folder, model, args, writer_type):
     if args.zero_stage == 0:
         _do_optimizer_step(ds_engine)
 
-    import pdb; pdb.set_trace()
     st = time.time()
     ds_engine.save_checkpoint(save_dir=folder, tag=tag)
     write_sec = time.time() - st
-    import pdb; pdb.set_trace()
     _free_ds_memory(ds_engine)
     return write_sec
 
