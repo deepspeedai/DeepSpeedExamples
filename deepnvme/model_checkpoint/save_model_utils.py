@@ -10,6 +10,12 @@ TINY_T5 = 'tiny-t5'
 PHI3_MINI = 'phi3'
 PHI3_VISION = 'phi3-v'
 LLAMA3_1B = 'llama3-1B'
+# Tens of billions of parameters (bf16 checkpoints of about 49 to 65 GB).
+QWEN38_27B = 'qwen3.8-27B'  # dense
+GEMMA4_31B = 'gemma4-31B'  # dense
+QWEN36_35B_A3B = 'qwen3.6-35B-A3B'  # MoE, 3B active
+GEMMA4_26B_A4B = 'gemma4-26B-A4B'  # MoE, 4B active
+QWEN4_35B_A3B = 'qwen4-35B-A3B'  # MoE, 3B active, 103 GiB bf16 with its n-gram embedding; needs a recent transformers
 
 HF_MODELS_DICT = {
     TINY_T5: "hf-internal-testing/tiny-random-t5",
@@ -17,6 +23,11 @@ HF_MODELS_DICT = {
     PHI3_MINI: "microsoft/Phi-3.5-mini-instruct",
     PHI3_VISION: "microsoft/Phi-3.5-vision-instruct",
     LLAMA3_1B: "meta-llama/Llama-3.2-1B",
+    QWEN38_27B: "Qwen/Qwen3.8-27B",
+    GEMMA4_31B: "google/gemma-4-31B",
+    QWEN36_35B_A3B: "Qwen/Qwen3.6-35B-A3B",
+    GEMMA4_26B_A4B: "google/gemma-4-26B-A4B",
+    QWEN4_35B_A3B: "Qwen/Qwen4-35B-A3B",
 }
 
 def _get_hf_model(tag):
@@ -26,8 +37,13 @@ def _get_hf_model(tag):
 
     else:
         model = AutoModelForCausalLM.from_pretrained(model_name)
-    tokenizer = AutoTokenizer.from_pretrained(model_name)
-
+    try:
+        tokenizer = AutoTokenizer.from_pretrained(model_name)
+    except Exception as e:
+        # Only torch_save_load_model.py needs the tokenizer. Some models (Qwen4) ship tokenizer code that
+        # requires trust_remote_code=True, which this example does not enable.
+        print(f'No tokenizer for {model_name} ({type(e).__name__}); torch_save_load_model.py cannot run with it.')
+        tokenizer = None
 
     return model, tokenizer, model_name, tag
 

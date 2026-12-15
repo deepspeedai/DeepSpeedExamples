@@ -29,3 +29,16 @@ The script executes and reports the performance of the checkpointing workload us
 test_save --  7.12 GB,  6.92 secs,  1.03 GB/s
 test_ds_aio_fast_save --  7.12 GB,  0.66 secs, 10.76 GB/s
 ```
+
+## Models of tens of billions of parameters ##
+`--model` also accepts dense and mixture-of-experts (MoE) models of tens of billions of parameters. Their bf16 checkpoints are 48 to 103 GB, so they need a GPU with enough memory for the whole model (`--gpu`) and free space on the NVMe drive for the checkpoint files (`torch_save_model.py` leaves one file per mechanism it runs). Qwen4 needs a recent transformers release (5.27.1 was used) and has no usable tokenizer without `trust_remote_code`, so `torch_save_load_model.py` does not support it.
+
+| `--model` | type | checkpoint | `torch.save` | FastPersist (CPU bounce buffer) | speedup |
+|---|---|---|---|---|---|
+| `gemma4-26B-A4B` | MoE, 4B active | 48.1 GB | 0.96 GB/s | 10.68 GB/s | 11.1x |
+| `qwen3.8-27B` | dense | 50.1 GB | 0.95 GB/s | 10.69 GB/s | 11.3x |
+| `gemma4-31B` | dense | 58.3 GB | 0.96 GB/s | 11.26 GB/s | 11.7x |
+| `qwen3.6-35B-A3B` | MoE, 3B active | 64.6 GB | 0.93 GB/s | 11.61 GB/s | 12.5x |
+| `qwen4-35B-A3B` | MoE, 3B active | 103.4 GB | 0.91 GB/s | 11.05 GB/s | 12.1x |
+
+These were measured on the same node as above (`python torch_save_model.py --model <name> --folder /mnt/nvme0 --gpu --zipfile`, `torch.save` and the CPU bounce buffer only). FastPersist throughput stays between 10.7 and 11.6 GB/s as the checkpoint grows from 48 to 103 GB. The `qwen4-35B-A3B` checkpoint is mostly one very large embedding table (20B n-gram embedding), so it is less typical of an MoE than the others. These runs used a local helper that runs only those two mechanisms; the output files were not compared with each other.

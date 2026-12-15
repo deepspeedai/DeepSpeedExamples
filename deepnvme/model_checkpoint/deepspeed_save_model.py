@@ -141,7 +141,7 @@ def main():
     if not validate_arguments(args):
         quit()
     load_io_ops(args)
-    model, model_name, ckpt_name = get_model(args.model)
+    model, _, model_name, ckpt_name = get_model(args.model)
     run(model, model_name, ckpt_name, args)
 
 

@@ -23,6 +23,9 @@ def main():
         quit()
     load_io_ops(args)
     model, tokenizer, model_name, ckpt_name = get_model(args.model)
+    if tokenizer is None:
+        print(f'{args.model} has no usable tokenizer; this script needs one to check the loaded weights.')
+        quit()
 
     inputs = tokenizer("I am good", return_tensors="pt").to("cuda")
 
