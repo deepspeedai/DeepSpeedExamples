@@ -23,9 +23,9 @@ As an example, the performance of checkpointing HF phi-3-mini model from GPU mem
 python torch_save_model.py --model phi3 --folder /mnt/nvme0 --gpu --zipfile
 ```
 
-The script executes and reports the performance of the checkpointing workload using different mechanisms including vanilla `torch.save()`, FastPersist with CPU bounce buffer, FastPersist with NVIDIA GDS, etc. You can find the respective performance by searching the generated log for lines similar to the following snippet. For this example, the results below, collected using eight PCI Gen4 NVMes RAID-0 (data-striped), show checkpointing throughputs of 0.69GB/sec and 17.75GB/sec for vanilla `torch.save()` (labelled test_save) and FastPersist with CPU bounce buffer (labelled test_ds_aio_fast_save) respectively. These numbers were collected with the earlier patched-torch version of this example and have not been remeasured with `FastFileWriter.save()`.
+The script executes and reports the performance of the checkpointing workload using different mechanisms including vanilla `torch.save()`, FastPersist with CPU bounce buffer, FastPersist with NVIDIA GDS, etc. You can find the respective performance by searching the generated log for lines similar to the following snippet. For this example, the results below were collected on a node with eight local NVMe drives in RAID-0 (data-striped) on XFS, an H200 GPU, torch 2.9.1 and the default 64 MB I/O buffer. They show checkpointing throughputs of 1.03GB/sec and 10.76GB/sec for vanilla `torch.save()` (labelled test_save) and FastPersist with CPU bounce buffer (labelled test_ds_aio_fast_save) respectively. The checkpoint size depends on the model's data type and the transformers version.
 
 ```bash
-test_save -- 14.23 GB, 20.72 secs,  0.69 GB/s
-test_ds_aio_fast_save -- 14.23 GB,  0.80 secs, 17.75 GB/s
+test_save --  7.12 GB,  6.92 secs,  1.03 GB/s
+test_ds_aio_fast_save --  7.12 GB,  0.66 secs, 10.76 GB/s
 ```
