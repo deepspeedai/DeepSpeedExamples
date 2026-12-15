@@ -54,7 +54,7 @@ def main():
     gb_size = ckpt_size / (1024**3)
     gb_per_sec = gb_size / write_sec
     print(
-        f'{gb_size:5.2f} GB, {write_sec:5.2f} secs, {gb_per_sec:5.2f} GB/s'
+        f'{gb_size:5.2f} GiB, {write_sec:5.2f} secs, {gb_per_sec:5.2f} GiB/s'
     )
     st = time.time()
     if args.safetensors:

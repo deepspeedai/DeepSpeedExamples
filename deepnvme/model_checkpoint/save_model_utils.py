@@ -10,7 +10,7 @@ TINY_T5 = 'tiny-t5'
 PHI3_MINI = 'phi3'
 PHI3_VISION = 'phi3-v'
 LLAMA3_1B = 'llama3-1B'
-# Tens of billions of parameters (bf16 checkpoints of about 49 to 65 GB).
+# Tens of billions of parameters (bf16 checkpoints of about 48 to 103 GiB).
 QWEN38_27B = 'qwen3.8-27B'  # dense
 GEMMA4_31B = 'gemma4-31B'  # dense
 QWEN36_35B_A3B = 'qwen3.6-35B-A3B'  # MoE, 3B active

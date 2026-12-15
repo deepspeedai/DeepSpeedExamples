@@ -2,11 +2,13 @@
 FastFileReader.load(), to GPU memory and to host memory, and compare the results.
 
 The checkpoint is first written once with FastFileWriter.save(). The file's page cache is dropped before every
-load so that the reads come from the NVMe drives.
+timed load so that the reads come from the NVMe drives. Each loader runs once untimed on a small file first, so that
+the timed loads include neither CUDA initialization nor the allocation of FastFileReader's pinned buffers.
 """
 import argparse
 import gc
 import os
+import statistics
 import time
 from types import SimpleNamespace
 
@@ -26,7 +28,8 @@ def parse_arguments():
     parser.add_argument('--window_mb',
                         type=int,
                         default=256,
-                        help='Size in MB of the pinned read windows (the I/O buffer is two windows).')
+                        help='MiB of tensor data per read window of FastFileReader (it uses two windows).')
+    parser.add_argument('--trials', type=int, default=3, help='Timed loads per loader and device; the median is shown.')
     parser.add_argument('--skip_torch_load', action='store_true', help='Do not time vanilla torch.load().')
     parser.add_argument('--skip_verify', action='store_true', help='Do not compare the loaded tensors to the source.')
     return parser.parse_args()
@@ -35,22 +38,34 @@ def parse_arguments():
 def drop_page_cache(path):
     fd = os.open(path, os.O_RDONLY)
     try:
+        os.fsync(fd)
         os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
     finally:
         os.close(fd)
 
 
 def verify(loaded, source, device):
-    """Bit-exact comparison with the source state dict, 1 GiB at a time."""
+    """Bit-exact comparison with the source state dict, 1 GiB at a time on the host."""
     assert loaded.keys() == source.keys()
     for name, src in source.items():
         got = loaded[name]
-        assert got.dtype == src.dtype and got.shape == src.shape and got.device.type == device, name
+        assert got.dtype == src.dtype and got.shape == src.shape and got.stride() == src.stride(), name
+        assert got.device == torch.device(device), name
         a, b = got.reshape(-1).view(torch.uint8), src.reshape(-1).view(torch.uint8)
         step = 1 << 30
         for i in range(0, a.numel(), step):
-            if not torch.equal(a[i:i + step], b[i:i + step].to(a.device)):
+            if not torch.equal(a[i:i + step].cpu(), b[i:i + step]):
                 raise AssertionError(f'{name} differs near byte {i}')
+
+
+def load(name, path, device, reader, window_bytes):
+    if name == 'torch.load':
+        return torch.load(path, map_location=device, weights_only=True)
+    before = reader.stat['bytes']
+    loaded = reader.load(path, map_location=device, weights_only=True, window_bytes=window_bytes)
+    if reader.stat['bytes'] == before:
+        raise RuntimeError('FastFileReader.load fell back to torch.load; see its warning above')
+    return loaded
 
 
 def main():
@@ -63,45 +78,58 @@ def main():
     if not torch.cuda.is_available():
         print('This benchmark needs a GPU.')
         quit()
+    path = os.path.join(args.folder, f'{args.model}_load_test.pt')
+    warmup_path = os.path.join(args.folder, 'load_test_warmup.pt')
+    for f in (path, warmup_path):
+        if os.path.exists(f):
+            print(f'{f} exists; remove it or choose another --folder.')
+            quit()
 
     load_io_ops(SimpleNamespace(gpu=False))
-    model, _, model_name, ckpt_name = get_model(args.model)
+    model, _, model_name, _ = get_model(args.model)
     if args.half:
         model = model.half()
     state_dict = model.state_dict()
-    path = os.path.join(args.folder, f'{ckpt_name}.pt')
-    write_args = SimpleNamespace(zipfile=True,
-                                 io_buffer_mb=64,
-                                 single_io_buffer=False,
-                                 no_statistics=True,
-                                 gpu=False)
-    write_sec = _test_ds_fast_save(path, state_dict, write_args, False)
-    size_gib = os.path.getsize(path) / 1024**3
-    print(f'Model name = {model_name}; checkpoint {size_gib:.2f} GiB written in {write_sec:.1f} s')
-
-    reader = FastFileReader(par=args.par)
-    runs = [] if args.skip_torch_load else [('torch.load', 'cuda'), ('torch.load', 'cpu')]
-    runs += [('FastFileReader.load', 'cuda'), ('FastFileReader.load', 'cpu')]
+    write_args = SimpleNamespace(zipfile=True, io_buffer_mb=64, single_io_buffer=False, no_statistics=True, gpu=False)
+    window_bytes = args.window_mb << 20
+    reader = None
     try:
-        for name, device in runs:
-            drop_page_cache(path)
-            gc.collect()
-            torch.cuda.empty_cache()
-            torch.cuda.synchronize()
-            st = time.time()
-            if name == 'torch.load':
-                loaded = torch.load(path, map_location=device, weights_only=True)
-            else:
-                loaded = reader.load(path, map_location=device, window_bytes=args.window_mb << 20)
-            torch.cuda.synchronize()
-            sec = time.time() - st
-            print(f'{name} -> {device}: {size_gib:6.2f} GiB, {sec:6.2f} secs, {size_gib / sec:6.2f} GiB/s')
-            if not args.skip_verify:
-                verify(loaded, state_dict, device)
-                print('  loaded tensors are identical to the source state dict')
-            del loaded
+        write_sec = _test_ds_fast_save(path, state_dict, write_args, False)
+        size_gib = os.path.getsize(path) / 1024**3
+        print(f'Model name = {model_name}; checkpoint {size_gib:.2f} GiB written in {write_sec:.1f} secs')
+        torch.save({'w': torch.zeros(2 * window_bytes, dtype=torch.uint8)}, warmup_path)
+
+        reader = FastFileReader(par=args.par)
+        loaders = [] if args.skip_torch_load else ['torch.load']
+        loaders.append('FastFileReader.load')
+        for name in loaders:
+            for device in ['cuda', 'cpu']:
+                load(name, warmup_path, device, reader, window_bytes)
+                secs = []
+                for _ in range(args.trials):
+                    drop_page_cache(path)
+                    gc.collect()
+                    torch.cuda.empty_cache()
+                    torch.cuda.synchronize()
+                    st = time.perf_counter()
+                    loaded = load(name, path, device, reader, window_bytes)
+                    torch.cuda.synchronize()
+                    secs.append(time.perf_counter() - st)
+                    if not args.skip_verify and len(secs) == 1:
+                        verify(loaded, state_dict, 'cuda:0' if device == 'cuda' else device)
+                    del loaded
+                sec = statistics.median(secs)
+                runs = ', '.join(f'{s:.2f}' for s in secs)
+                print(f'{name} -> {device}: {size_gib:6.2f} GiB, {sec:6.2f} secs, {size_gib / sec:6.2f} GiB/s '
+                      f'(median of {len(secs)}: {runs} secs)')
+        if not args.skip_verify:
+            print('Every first load of each loader and device was identical to the source state dict.')
     finally:
-        os.remove(path)
+        if reader is not None:
+            reader.close()
+        for f in (path, warmup_path):
+            if os.path.exists(f):
+                os.remove(f)
 
 
 if __name__ == "__main__":
