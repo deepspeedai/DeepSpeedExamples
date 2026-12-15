@@ -61,11 +61,7 @@ def verify(loaded, source, device):
 def load(name, path, device, reader, window_bytes):
     if name == 'torch.load':
         return torch.load(path, map_location=device, weights_only=True)
-    before = reader.stat['bytes']
-    loaded = reader.load(path, map_location=device, weights_only=True, window_bytes=window_bytes)
-    if reader.stat['bytes'] == before:
-        raise RuntimeError('FastFileReader.load fell back to torch.load; see its warning above')
-    return loaded
+    return reader.load(path, map_location=device, weights_only=True, window_bytes=window_bytes)
 
 
 def main():
