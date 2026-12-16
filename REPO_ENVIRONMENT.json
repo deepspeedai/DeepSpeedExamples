@@ -1,0 +1,16 @@
+{
+  "repository": "DeepSpeedExamples",
+  "evidence": [
+    "README.md",
+    ".github",
+    "applications",
+    "benchmarks",
+    "compression",
+    "deepnvme",
+    "inference",
+    "scripts",
+    "training"
+  ],
+  "entrypoint": "README.md",
+  "languages_observed": ["Python", "Shell"]
+}
