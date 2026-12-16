@@ -12,6 +12,10 @@
 #   OUT_DIR  where results go (default: ./results)
 #   GPU      CUDA device to use (default: 0)
 #   HF_HOME  Hugging Face cache (default: the Hugging Face default)
+#   EXACT_PIN    1 (default) pins host memory at its exact size (needs PyTorch >= 2.14); 0 keeps power-of-two rounding
+#   CPU_BIND     1 (default) binds each run to the GPU's NUMA node with numactl; 0 launches unbound
+#   NUMA_NODE    NUMA node to bind to (default: the GPU's, from sysfs)
+#   OMP_THREADS  OpenMP threads for the CPU optimizer (default: the physical cores of NUMA_NODE)
 set -uo pipefail
 : "${DS_DIR:?set DS_DIR to a DeepSpeed checkout on branch sfc-gh-truwase/tiled-remat}"
 : "${AP_DIR:?set AP_DIR to an Arctic Platform checkout on branch stas/tiled-act}"
@@ -24,10 +28,48 @@ ulimit -c 0
 export PYTHONPATH="$DS_DIR:$AP_DIR${PYTHONPATH:+:$PYTHONPATH}"
 export CUDA_VISIBLE_DEVICES="${GPU:-0}"
 export PYTHONFAULTHANDLER=1 PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
-export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True PYTORCH_ALLOC_CONF=expandable_segments:True
+# Exact-size pinned host memory. PyTorch's caching host allocator rounds every pinned buffer up to a power of two, which
+# can nearly double the host memory of offloaded activations and of the CPU optimizer state;
+# pinned_max_round_threshold_mb:0 (PyTorch >= 2.14) allocates the requested size and still caches freed buffers.
+ALLOC_CONF=expandable_segments:True
+if [ "${EXACT_PIN:-1}" = 1 ]; then
+    if "$PY" -c 'import sys, torch; sys.exit(tuple(int(v) for v in torch.__version__.split("+")[0].split(".")[:2]) < (2, 14))'; then
+        ALLOC_CONF+=,pinned_max_round_threshold_mb:0
+    else
+        echo "WARNING: PyTorch < 2.14; pinned host buffers keep power-of-two rounding"
+    fi
+fi
+export PYTORCH_CUDA_ALLOC_CONF=$ALLOC_CONF PYTORCH_ALLOC_CONF=$ALLOC_CONF
 # Fused Triton add + RMSNorm for the fp32-parity (Qwen3.5) norms; with it, tiled remat leaves those norms unchunked.
 export ARCTIC_FUSED_ADD_RMS_NORM="${ARCTIC_FUSED_ADD_RMS_NORM:-1}"
+
+# CPU optimizer threads. DeepSpeed CPU Adam runs in the harness's Ray worker, which defaults to one OpenMP thread and no
+# CPU binding; on one thread the optimizer step can take longer than forward + backward (about 120 s against 21 s on
+# Qwen3.5-27B). Give it the physical cores of the GPU's NUMA node and bind there. Memory is preferred, not bound, to that
+# node, so offloaded activations can still use the others.
+gpu_numa_node() {
+    local bus node
+    bus=$(nvidia-smi -i "${CUDA_VISIBLE_DEVICES%%,*}" --query-gpu=pci.bus_id --format=csv,noheader | head -1)
+    bus=$(echo "${bus#0000}" | tr '[:upper:]' '[:lower:]')
+    node=$(cat "/sys/bus/pci/devices/$bus/numa_node" 2>/dev/null || echo -1)
+    if [ "${node:--1}" -ge 0 ] 2>/dev/null; then echo "$node"; else echo 0; fi
+}
+NUMA_NODE="${NUMA_NODE:-$(gpu_numa_node)}"
+if [ -z "${OMP_THREADS:-}" ]; then
+    OMP_THREADS=$(lscpu -p=CORE,NODE 2>/dev/null | grep -v '^#' | awk -F, -v n="$NUMA_NODE" '$2 == n' | sort -u | wc -l)
+    [ "${OMP_THREADS:-0}" -gt 0 ] || OMP_THREADS=$(nproc)
+fi
+# Prefix for every Python launch, e.g. "${LAUNCH[@]}" "$PY" script.py
+LAUNCH=(env OMP_NUM_THREADS="$OMP_THREADS")
+if [ "${CPU_BIND:-1}" = 1 ]; then
+    if command -v numactl > /dev/null; then
+        LAUNCH+=(numactl --cpunodebind="$NUMA_NODE" --preferred="$NUMA_NODE")
+    else
+        echo "WARNING: numactl not found; the CPU optimizer runs unbound"
+    fi
+fi
 echo "DS=$(git -C "$DS_DIR" rev-parse --short HEAD) AP=$(git -C "$AP_DIR" rev-parse --short HEAD) GPU=$CUDA_VISIBLE_DEVICES OUT=$OUT_DIR"
+echo "ALLOC_CONF=$ALLOC_CONF LAUNCH=${LAUNCH[*]}"
 
 # The six models, with the ac length used for the speed and component runs (the longest length ac reaches with a
 # peak at or under ~120 GiB on one H200) and the latest-stack walls (tokens) as search starts: model:tag:gc_len.
@@ -57,7 +99,7 @@ sft_eval() {
     local model=$1 arm=$2 start=$3 out=$4
     wait_free
     echo "######## ${arm} ${model} start=${start} $(date -u +%H:%M:%S) ########"
-    timeout "${PROBE_TIMEOUT_S:-28800}" "$PY" "$TOOLS/eval_budget_wrapper.py" "${TOKEN_BUDGET:-8192}" --model "$model" \
+    timeout "${PROBE_TIMEOUT_S:-28800}" "${LAUNCH[@]}" "$PY" "$TOOLS/eval_budget_wrapper.py" "${TOKEN_BUDGET:-8192}" --model "$model" \
         --arm "$arm" $(tile_flag "$arm") --start-length "$start" --max-probes "${MAX_PROBES:-6}" --out "$out"
     echo "EXIT=$?"
 }

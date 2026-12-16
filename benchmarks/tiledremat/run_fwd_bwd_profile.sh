@@ -13,7 +13,7 @@ for REP in 1 2; do
         for FUSED in 0 1; do
             wait_free
             echo "######## PROFILE ${ARM} fused=${FUSED} rep${REP} $(date -u +%H:%M:%S) ########"
-            ARCTIC_FUSED_ADD_RMS_NORM=$FUSED timeout 3600 "$PY" "$TOOLS/ap_tiling_profile.py" --model "$MODEL" --length "$LENGTH" \
+            ARCTIC_FUSED_ADD_RMS_NORM=$FUSED timeout 3600 "${LAUNCH[@]}" "$PY" "$TOOLS/ap_tiling_profile.py" --model "$MODEL" --length "$LENGTH" \
                 --arm "$ARM" $(tile_flag "$ARM") --token-budget "${TOKEN_BUDGET:-8192}" \
                 --out "$OUT_DIR/fwd_bwd/prof_${ARM}_fused${FUSED}_rep${REP}.json"
         done

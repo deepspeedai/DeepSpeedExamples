@@ -18,9 +18,10 @@ parity norms).
 
 ## Setup
 
-1. DeepSpeed: `deepspeedai/DeepSpeed`, branch `sfc-gh-truwase/tiled-remat` (tested at `c8bce3196`).
-2. Arctic Platform: `Snowflake-AI-Research/Arctic-Platform`, branch `stas/tiled-act` (tested at `938c8d91`). Install
-   its SFT dependencies in a Python environment (transformers, FlashAttention 3, fla, causal-conv1d).
+1. DeepSpeed: `deepspeedai/DeepSpeed`, branch `sfc-gh-truwase/tiled-remat` (tested at `aa7e9d1c5`).
+2. Arctic Platform: `Snowflake-AI-Research/Arctic-Platform`, branch `stas/tiled-act` (tested at `91cec5e9`). Install
+   its SFT dependencies in a Python environment (PyTorch 2.14 or later, transformers, FlashAttention 3, fla,
+   causal-conv1d), and `numactl` on the host.
 3. Point the scripts at both checkouts:
 
    ```bash
@@ -37,8 +38,8 @@ parity norms).
 | `run_components.sh` | one CUDA memory snapshot per model and arm, broken down by component |
 | `run_fwd_bwd_profile.sh` | forward + backward time, GPU busy and idle, kernel categories and peak HBM, fused norm off and on |
 
-`common.sh` holds the shared setup: model list, environment, and the wait for the previous worker's GPU and host
-memory to be released between runs.
+`common.sh` holds the shared setup: model list, environment, the launch prefix described under Notes, and the wait for
+the previous worker's GPU and host memory to be released between runs.
 
 ## Tools
 
@@ -54,3 +55,12 @@ memory to be released between runs.
 
 - The offload arms use Arctic Platform's own activation-offload engine (`activation_offload.engine: arctic`), which keeps
   each layer's checkpoint boundary in pinned host memory.
+- **CPU optimizer threads.** The optimizer runs on the CPU (DeepSpeed CPU Adam) inside the harness's Ray worker, which
+  defaults to one OpenMP thread and no CPU binding. `common.sh` launches every run under
+  `OMP_NUM_THREADS=<physical cores of the GPU's NUMA node> numactl --cpunodebind=<node> --preferred=<node>`, which takes
+  the optimizer step from 10-138 s to 1-6 s on these models. Override with `OMP_THREADS` and `NUMA_NODE`, or set
+  `CPU_BIND=0` to launch unbound.
+- **Exact-size pinned host memory.** PyTorch's caching host allocator rounds each pinned buffer up to a power of two.
+  With PyTorch 2.14 or later, `common.sh` sets `PYTORCH_ALLOC_CONF=pinned_max_round_threshold_mb:0`, which pins the
+  requested size and still caches freed buffers. It lowered peak host memory at the walls by 14-40% with offload and up
+  to 33% for the CPU optimizer state, with GPU memory and walls unchanged. Set `EXACT_PIN=0` to keep the rounding.
