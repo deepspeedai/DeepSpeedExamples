@@ -65,11 +65,11 @@ These were measured on the same node as above (`python torch_save_model.py --mod
 
 | `--model` | checkpoint | `torch.load` to GPU | `FastFileReader.load` to GPU | `torch.load` to host | `FastFileReader.load` to host |
 |---|---|---|---|---|---|
-| `phi3` | 7.1 GiB | 1.53 | 27.6 | 1.75 | 18.2 |
+| `phi3` | 7.1 GiB | 1.48 | 20.6 | 1.78 | 18.5 |
 | `gemma4-26B-A4B` | 48.1 GiB | 1.40 | 31.8 | 1.77 | 20.8 |
 | `qwen3.8-27B` | 50.1 GiB | 1.40 | 32.5 | 1.83 | 21.8 |
 | `gemma4-31B` | 58.3 GiB | 1.39 | 31.9 | 1.80 | 21.8 |
 | `qwen3.6-35B-A3B` | 64.6 GiB | 1.41 | 33.9 | 1.84 | 22.4 |
 | `qwen4-35B-A3B` | 103.4 GiB | 1.47 | 33.5 | 1.87 | 22.8 |
 
-The loaded tensors were identical to the source state dict in every case. `FastFileReader.load()` is 18 to 24 times faster than `torch.load()` to the GPU and 10 to 12 times faster to host memory. GPUDirect Storage was not measured.
+The loaded tensors were identical to the source state dict in every case. `FastFileReader.load()` is 14 to 24 times faster than `torch.load()` to the GPU and 10 to 12 times faster to host memory (`phi3` loads in 0.3 s, so its numbers vary more from run to run). GPUDirect Storage was not measured.
