@@ -31,10 +31,10 @@ test_ds_aio_fast_save --  7.12 GiB,  0.66 secs, 10.76 GiB/s
 ```
 
 ## Loading Checkpoints with FastFileReader ##
-The read side is provided by `FastFileReader.load()`, which returns what `torch.load()` returns but reads the tensor bytes with DeepNVMe: O_DIRECT reads into a pinned bounce buffer, then a copy to host or GPU memory, overlapped with the next read. This is not GPUDirect Storage.
+The read side is provided by `FastFileReader.load()`, which returns what `torch.load()` returns but reads the tensor bytes with DeepNVMe: O_DIRECT reads into a fixed pinned buffer, then a copy to host or GPU memory. The buffer (`load_buffer_bytes`, 512 MiB by default) is allocated on the first `load()`. With `double_buffer=True` (the default) it is split into two windows, so the next window is read while the previous one is copied; with `double_buffer=False`, reads and copies take turns. This is not GPUDirect Storage.
 ```python
 from deepspeed.io import FastFileReader
-reader = FastFileReader(par=4)
+reader = FastFileReader(par=4, load_buffer_bytes=512 << 20, double_buffer=True)
 try:
     state_dict = reader.load('model.pt', map_location='cuda')
 finally:
@@ -61,15 +61,15 @@ python torch_load_model.py --model phi3 --folder /mnt/nvme0
 These were measured on the same node as above (`python torch_save_model.py --model <name> --folder /mnt/nvme0 --gpu --zipfile`, `torch.save` and the CPU bounce buffer only). FastPersist throughput stays between 10.7 and 11.6 GiB/s as the checkpoint grows from 48 to 103 GiB. The `qwen4-35B-A3B` checkpoint is mostly one very large embedding table (20B n-gram embedding), so it is less typical of an MoE than the others. These runs used a local helper that runs only those two mechanisms; the output files were not compared with each other.
 
 ### Loading these checkpoints ###
-`python torch_load_model.py --model <name> --folder /mnt/nvme0` on the same node (default `--par 4 --window_mb 256 --trials 3`). Throughputs are in GiB/s, medians of three loads.
+`python torch_load_model.py --model <name> --folder /mnt/nvme0` on the same node (default `--par 4 --buffer_mb 512 --trials 3`, double buffering). Throughputs are in GiB/s, medians of three loads.
 
 | `--model` | checkpoint | `torch.load` to GPU | `FastFileReader.load` to GPU | `torch.load` to host | `FastFileReader.load` to host |
 |---|---|---|---|---|---|
-| `phi3` | 7.1 GiB | 1.46 | 27.5 | 1.78 | 22.9 |
-| `gemma4-26B-A4B` | 48.1 GiB | 1.27 | 25.7 | 1.77 | 19.2 |
-| `qwen3.8-27B` | 50.1 GiB | 1.25 | 28.0 | 1.82 | 21.6 |
-| `gemma4-31B` | 58.3 GiB | 1.23 | 28.3 | 1.79 | 20.3 |
-| `qwen3.6-35B-A3B` | 64.6 GiB | 1.27 | 28.7 | 1.84 | 19.4 |
-| `qwen4-35B-A3B` | 103.4 GiB | 1.45 | 27.6 | 1.85 | 20.7 |
+| `phi3` | 7.1 GiB | 1.53 | 27.6 | 1.75 | 18.2 |
+| `gemma4-26B-A4B` | 48.1 GiB | 1.40 | 31.8 | 1.77 | 20.8 |
+| `qwen3.8-27B` | 50.1 GiB | 1.40 | 32.5 | 1.83 | 21.8 |
+| `gemma4-31B` | 58.3 GiB | 1.39 | 31.9 | 1.80 | 21.8 |
+| `qwen3.6-35B-A3B` | 64.6 GiB | 1.41 | 33.9 | 1.84 | 22.4 |
+| `qwen4-35B-A3B` | 103.4 GiB | 1.47 | 33.5 | 1.87 | 22.8 |
 
-The loaded tensors were identical to the source state dict in every case. `FastFileReader.load()` is 15 to 23 times faster than `torch.load()` to the GPU and 11 to 13 times faster to host memory. GPUDirect Storage was not measured.
+The loaded tensors were identical to the source state dict in every case. `FastFileReader.load()` is 18 to 24 times faster than `torch.load()` to the GPU and 10 to 12 times faster to host memory. GPUDirect Storage was not measured.

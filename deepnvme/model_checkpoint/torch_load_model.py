@@ -25,10 +25,11 @@ def parse_arguments():
     parser.add_argument('--model', required=True, type=str, help=f'HF model name. Supported: {list(HF_MODELS_DICT)}')
     parser.add_argument('--half', action='store_true', help='Convert the model to fp16 before saving.')
     parser.add_argument('--par', type=int, default=4, help='Number of parallel I/O threads of FastFileReader.')
-    parser.add_argument('--window_mb',
-                        type=int,
-                        default=256,
-                        help='MiB of tensor data per read window of FastFileReader (it uses two windows).')
+    parser.add_argument('--buffer_mb', type=int, default=512, help='MiB of pinned memory for FastFileReader.load.')
+    parser.add_argument('--single_buffer',
+                        action='store_true',
+                        help='Read into one window of the pinned memory, so reads and copies take turns, instead of '
+                        'two halves that overlap them.')
     parser.add_argument('--trials', type=int, default=3, help='Timed loads per loader and device; the median is shown.')
     parser.add_argument('--skip_torch_load', action='store_true', help='Do not time vanilla torch.load().')
     parser.add_argument('--skip_verify', action='store_true', help='Do not compare the loaded tensors to the source.')
@@ -58,10 +59,10 @@ def verify(loaded, source, device):
                 raise AssertionError(f'{name} differs near byte {i}')
 
 
-def load(name, path, device, reader, window_bytes):
+def load(name, path, device, reader):
     if name == 'torch.load':
         return torch.load(path, map_location=device, weights_only=True)
-    return reader.load(path, map_location=device, weights_only=True, window_bytes=window_bytes)
+    return reader.load(path, map_location=device, weights_only=True)
 
 
 def main():
@@ -87,20 +88,21 @@ def main():
         model = model.half()
     state_dict = model.state_dict()
     write_args = SimpleNamespace(zipfile=True, io_buffer_mb=64, single_io_buffer=False, no_statistics=True, gpu=False)
-    window_bytes = args.window_mb << 20
     reader = None
     try:
         write_sec = _test_ds_fast_save(path, state_dict, write_args, False)
         size_gib = os.path.getsize(path) / 1024**3
         print(f'Model name = {model_name}; checkpoint {size_gib:.2f} GiB written in {write_sec:.1f} secs')
-        torch.save({'w': torch.zeros(2 * window_bytes, dtype=torch.uint8)}, warmup_path)
+        torch.save({'w': torch.zeros(1 << 20, dtype=torch.uint8)}, warmup_path)
 
-        reader = FastFileReader(par=args.par)
+        reader = FastFileReader(par=args.par,
+                                load_buffer_bytes=args.buffer_mb << 20,
+                                double_buffer=not args.single_buffer)
         loaders = [] if args.skip_torch_load else ['torch.load']
         loaders.append('FastFileReader.load')
         for name in loaders:
             for device in ['cuda', 'cpu']:
-                load(name, warmup_path, device, reader, window_bytes)
+                load(name, warmup_path, device, reader)
                 secs = []
                 for _ in range(args.trials):
                     drop_page_cache(path)
@@ -108,7 +110,7 @@ def main():
                     torch.cuda.empty_cache()
                     torch.cuda.synchronize()
                     st = time.perf_counter()
-                    loaded = load(name, path, device, reader, window_bytes)
+                    loaded = load(name, path, device, reader)
                     torch.cuda.synchronize()
                     secs.append(time.perf_counter() - st)
                     if not args.skip_verify and len(secs) == 1:
