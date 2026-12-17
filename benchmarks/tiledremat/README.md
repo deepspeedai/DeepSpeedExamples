@@ -46,8 +46,8 @@ the previous worker's GPU and host memory to be released between runs.
 | file | purpose |
 |---|---|
 | `tools/eval_budget_wrapper.py` | runs `python -m arctic_platform.sft.eval` with the tiled-remat token budget overridden. During a worker rebuild it also retries a CUDA-context out-of-memory error |
-| `tools/test_eval_wrapper_retry.py` | checks the wrapper's rebuild retry against the harness, with fake errors |
-| `tools/ap_tiling_profile.py` | torch.profiler breakdown of one forward + backward, with an unprofiled timed step and peak memory |
+| `tools/test_eval_wrapper_retry.py` | checks the wrapper's rebuild retry against the harness, with fake errors (no GPU needed). It is a plain script, not a pytest module: run it with `$PYTHON tools/test_eval_wrapper_retry.py` from the Arctic Platform checkout, with `PYTHONPATH=$DS_DIR:$AP_DIR`; it prints `WRAPPER_RETRY_OK` |
+| `tools/ap_tiling_profile.py` | torch.profiler breakdown of one forward + backward, with an unprofiled timed step and peak memory. The output JSON nests the timings under `unprofiled` (`fwd_bwd_s`, `step_s`, `peak_allocated_gib`) and `profiled` (`wall_s`, `gpu_busy_s`, kernel `categories`); the log's `PROFILE_RESULT` line has a flat summary |
 | `tools/ap_memsnap_pr484head.py` | CUDA memory snapshot of one training step at a fixed packed length |
 | `tools/profile_components.py` | attributes a snapshot's memory at the step peak to model components and training phases |
 
