@@ -13,7 +13,7 @@
 <div align="center">
 
 
-[![Code License](https://img.shields.io/badge/Code%20License-Apache_2.0-green.svg)](LICENSE)
+[![Code License](https://img.shields.io/badge/Code%20License-Apache_2.0-green.svg)](../../LICENSE)
 
 </div>
 
