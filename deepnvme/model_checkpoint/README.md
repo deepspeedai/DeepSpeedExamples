@@ -1,25 +1,75 @@
 [FastPersist](https://arxiv.org/abs/2406.13768) is an optimization technique that leverages NVMe storage to accelerate model checkpointing. This folder contains micro-benchmarks and instructions for demonstrating FastPersist. 
 
 ## Enabling FastPersist Optimizations ##
-FastPersist is designed to integrate with torch checkpointing and has been validated with torch version 2.6.0. This requires slight modifications to torch serialization, and for convenience we provide [original](torch/serialization_orig_v2.6.0.py) and [patched](torch/serialization_fast_v2.6.0.py) versions of serialization.py. Thus, to demonstrate FastPersist performance you need to overwrite `torch/serialization.py` in your torch installation with the patched version. 
+FastPersist is provided by DeepSpeed's `FastFileWriter`. Calling `writer.save(obj, use_zipfile=True)` writes the same bytes as `torch.save(obj, file)`: the tensor data goes through a pinned bounce buffer to NVMe with DeepNVMe, in parallel, and no change to your torch installation is needed. This requires a DeepSpeed version that includes [`FastFileWriter.save`](https://github.com/deepspeedai/DeepSpeed/pull/9246) and torch 2.6.0 or later (for `torch.serialization.skip_data`).
+
+`save()` falls back to `torch.save(obj, writer)`, with the writer as the file object, and is then not accelerated in parallel, when:
+- the legacy (non-zipfile) format is used, so pass `--zipfile` to the scripts below to measure FastPersist,
+- the I/O buffer is a GPU tensor (NVIDIA GDS), or
+- torch does not support `skip_data`.
+
+Earlier versions of this example required replacing `torch/serialization.py` in your torch installation with a patched copy (validated for torch 2.6.0). That is no longer needed, and the patched files have been removed. To use them with an older DeepSpeed, check out the version of this folder from before this change.
 
 ## Available Micro-benchmarks ##
-This folder contains three different micro-benchmarks that are implemented by the following scripts:
-1. torch_save_tensor.py: Serialize a raw pytorch tensor to disk using `torch.save()` integration.
-2. torch_save_model.py: Serialize a HF model to disk using `torch.save()` integration. 
-3. deepspeed_save_model.py: Serialize a HF model to disk using DeepSped integration. 
+This folder contains three different write micro-benchmarks (and a read one, described below) that are implemented by the following scripts:
+1. torch_save_tensor.py: Serialize a raw pytorch tensor to disk using `FastFileWriter.save()`.
+2. torch_save_model.py: Serialize a HF model to disk using `FastFileWriter.save()`. 
+3. deepspeed_save_model.py: Serialize a HF model to disk using DeepSpeed integration (`ds_engine.save_checkpoint()` with the `fast` checkpoint writer). 
 
 Each script provides a `--help` option to examine the available configurations. The scripts are written for single-process execution and so can be launched using `python`. 
 
-As an example, the performance of using the `torch.save()` integration of checkpointing HF phi-3-mini model from GPU memory can be measured as follows: 
+As an example, the performance of checkpointing HF phi-3-mini model from GPU memory can be measured as follows: 
 ```
-python torch_save_model.py --model phi3 --folder /mnt/nvme0 --gpu
+python torch_save_model.py --model phi3 --folder /mnt/nvme0 --gpu --zipfile
 ```
 
-The script executes and reports the performance of the checkpointing workload using different mechanisms including vanilla `torch.save()`, FastPersist with CPU bounce buffer, FastPersist with NVIDIA GDS, etc. You can find the respective performance by searching the generated log for lines similar to the following snippet. For this example, the results below, collected using eight PCI Gen4 NVMes RAID-0 (data-striped), show checkpointing throughputs of 0.69GB/sec and 17.75GB/sec for vanilla `torch.save()` (labelled test_save) and FastPersist with CPU bounce buffer (labelled test_ds_aio_fast_save) respectively. 
+The script executes and reports the performance of the checkpointing workload using different mechanisms including vanilla `torch.save()`, FastPersist with CPU bounce buffer, FastPersist with NVIDIA GDS, etc. You can find the respective performance by searching the generated log for lines similar to the following snippet. For this example, the results below were collected on a node with eight local NVMe drives in RAID-0 (data-striped) on XFS, an H200 GPU, torch 2.9.1 and the default 64 MiB I/O buffer. They show checkpointing throughputs of 1.03 GiB/s and 10.76 GiB/s for vanilla `torch.save()` (labelled test_save) and FastPersist with CPU bounce buffer (labelled test_ds_aio_fast_save) respectively. The checkpoint size depends on the model's data type and the transformers version.
 
 ```bash
-test_save -- 14.23 GB, 20.72 secs,  0.69 GB/s
-test_ds_aio_fast_save -- 14.23 GB,  0.80 secs, 17.75 GB/s
+test_save --  7.12 GiB,  6.92 secs,  1.03 GiB/s
+test_ds_aio_fast_save --  7.12 GiB,  0.66 secs, 10.76 GiB/s
 ```
 
+## Loading Checkpoints with FastTorchReader ##
+The read side is provided by `FastTorchReader.load()`, which returns what `torch.load()` returns but reads the tensor bytes with DeepNVMe: O_DIRECT reads of a host tensor of at least 16 MiB go straight into the tensor's memory (`direct_min_bytes`, 0 turns it off), and all other tensors are read into a fixed pinned buffer and copied to host or GPU memory. The buffer (`window_bytes`, 512 MiB by default) is allocated on the first `load()`. With `double_buffer=True` (the default) it is split into two windows, so the next window is read while the previous one is copied; with `double_buffer=False`, reads and copies take turns. This is not GPUDirect Storage.
+```python
+from deepspeed.io import FastTorchReader
+reader = FastTorchReader(par=4, window_bytes=512 << 20, double_buffer=True)
+try:
+    state_dict = reader.load('model.pt', map_location='cuda')
+finally:
+    reader.close()
+```
+It requires a DeepSpeed version that includes [`FastTorchReader.load`](https://github.com/deepspeedai/DeepSpeed/pull/9313), torch 2.9 or later, Linux, and a file system that supports O_DIRECT. `weights_only` defaults as in `torch.load()`. `map_location` can be `None`, a device string or a `torch.device`. There is no fallback to `torch.load()`: `load()` raises before reading anything for other `map_location` values, legacy-format files, files with the other byte order (big-endian or little-endian) than the machine's, and file systems without O_DIRECT.
+
+`torch_load_model.py` measures it: it writes a HF model's state_dict with `FastFileWriter.save()`, then loads it with `torch.load()` and with `FastTorchReader.load()`, to GPU and to host memory. Before timing, each loader loads a small file once, so that the timed loads include neither CUDA initialization nor the allocation of the pinned buffers. Each timed load starts with the file's page cache dropped, the median of `--trials` loads (default 3) is reported, and the first load of each loader and device is checked to be identical to the source. It needs a GPU with memory for the whole checkpoint, and host memory for about twice the checkpoint (the source state dict and a loaded copy).
+```
+python torch_load_model.py --model phi3 --folder /mnt/nvme0
+```
+
+## Models of tens of billions of parameters ##
+`--model` also accepts dense and mixture-of-experts (MoE) models of tens of billions of parameters. Their bf16 checkpoints are 48 to 103 GiB, so they need a GPU with enough memory for the whole model (`--gpu`) and free space on the NVMe drive for the checkpoint files (`torch_save_model.py` leaves one file per mechanism it runs). Qwen4 needs a recent transformers release (5.27.1 was used) and has no usable tokenizer without `trust_remote_code`, so `torch_save_load_model.py` does not support it.
+
+| `--model` | type | checkpoint | `torch.save` | FastPersist (CPU bounce buffer) | speedup |
+|---|---|---|---|---|---|
+| `gemma4-26B-A4B` | MoE, 4B active | 48.1 GiB | 0.96 GiB/s | 10.68 GiB/s | 11.1x |
+| `qwen3.8-27B` | dense | 50.1 GiB | 0.95 GiB/s | 10.69 GiB/s | 11.3x |
+| `gemma4-31B` | dense | 58.3 GiB | 0.96 GiB/s | 11.26 GiB/s | 11.7x |
+| `qwen3.6-35B-A3B` | MoE, 3B active | 64.6 GiB | 0.93 GiB/s | 11.61 GiB/s | 12.5x |
+| `qwen4-35B-A3B` | MoE, 3B active | 103.4 GiB | 0.91 GiB/s | 11.05 GiB/s | 12.1x |
+
+These were measured on the same node as above (`python torch_save_model.py --model <name> --folder /mnt/nvme0 --gpu --zipfile`, `torch.save` and the CPU bounce buffer only). FastPersist throughput stays between 10.7 and 11.6 GiB/s as the checkpoint grows from 48 to 103 GiB. The `qwen4-35B-A3B` checkpoint is mostly one very large embedding table (20B n-gram embedding), so it is less typical of an MoE than the others. These runs used a local helper that runs only those two mechanisms; the output files were not compared with each other.
+
+### Loading these checkpoints ###
+`python torch_load_model.py --model <name> --folder /mnt/nvme0` on the same node (default `--par 4 --buffer_mb 512 --trials 3`, double buffering). Throughputs are in GiB/s, medians of three loads.
+
+| `--model` | checkpoint | `torch.load` to GPU | `FastTorchReader.load` to GPU | `torch.load` to host | `FastTorchReader.load` to host |
+|---|---|---|---|---|---|
+| `phi3` | 7.1 GiB | 1.48 | 27.4 | 1.78 | 31.0 |
+| `gemma4-26B-A4B` | 48.1 GiB | 1.40 | 31.2 | 1.77 | 32.8 |
+| `qwen3.8-27B` | 50.1 GiB | 1.40 | 28.0 | 1.83 | 33.8 |
+| `gemma4-31B` | 58.3 GiB | 1.39 | 31.0 | 1.80 | 34.2 |
+| `qwen3.6-35B-A3B` | 64.6 GiB | 1.41 | 32.5 | 1.84 | 32.3 |
+| `qwen4-35B-A3B` | 103.4 GiB | 1.47 | 32.3 | 1.87 | 33.8 |
+
+The loaded tensors were identical to the source state dict in every case. `FastTorchReader.load()` is 18 to 23 times faster than `torch.load()` to the GPU and 17 to 19 times faster to host memory (`phi3` loads in 0.3 s, so its numbers vary more from run to run). The `FastTorchReader.load()` columns were measured with the [direct host reads](https://github.com/deepspeedai/DeepSpeed/pull/9313); the `torch.load()` columns are from an earlier run on the same node. GPUDirect Storage was not measured.

@@ -32,7 +32,7 @@ def run(args):
         gb_per_sec = args.mb_size / (1024.0 * write_sec)
         gb_size = os.path.getsize(file) / (1024**3)
         print(
-            f'{tag} -- {gb_size:5.2f} GB, {write_sec:5.2f} secs, {gb_per_sec:5.2f} GB/s'
+            f'{tag} -- {gb_size:5.2f} GiB, {write_sec:5.2f} secs, {gb_per_sec:5.2f} GiB/s'
         )
         print(f'*********************************************')
 
