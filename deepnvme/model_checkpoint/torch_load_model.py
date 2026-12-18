@@ -1,9 +1,9 @@
 """Read counterpart of torch_save_model.py: load a HF model's state_dict with torch.load() and with
-FastFileReader.load(), to GPU memory and to host memory, and compare the results.
+FastTorchReader.load(), to GPU memory and to host memory, and compare the results.
 
 The checkpoint is first written once with FastFileWriter.save(). The file's page cache is dropped before every
 timed load so that the reads come from the NVMe drives. Each loader runs once untimed on a small file first, so that
-the timed loads include neither CUDA initialization nor the allocation of FastFileReader's pinned buffers.
+the timed loads include neither CUDA initialization nor the allocation of FastTorchReader's pinned buffers.
 """
 import argparse
 import gc
@@ -16,7 +16,7 @@ import torch
 
 from save_model_utils import get_model, HF_MODELS_DICT
 from torch_save_utils import load_io_ops, _test_ds_fast_save
-from deepspeed.io import FastFileReader
+from deepspeed.io import FastTorchReader
 
 
 def parse_arguments():
@@ -24,8 +24,8 @@ def parse_arguments():
     parser.add_argument('--folder', required=True, type=str, help='Folder for the checkpoint file (an NVMe drive).')
     parser.add_argument('--model', required=True, type=str, help=f'HF model name. Supported: {list(HF_MODELS_DICT)}')
     parser.add_argument('--half', action='store_true', help='Convert the model to fp16 before saving.')
-    parser.add_argument('--par', type=int, default=4, help='Number of parallel I/O threads of FastFileReader.')
-    parser.add_argument('--buffer_mb', type=int, default=512, help='MiB of pinned memory for FastFileReader.load.')
+    parser.add_argument('--par', type=int, default=4, help='Number of parallel I/O threads of FastTorchReader.')
+    parser.add_argument('--buffer_mb', type=int, default=512, help='MiB of pinned memory for FastTorchReader.load.')
     parser.add_argument('--single_buffer',
                         action='store_true',
                         help='Read into one window of the pinned memory, so reads and copies take turns, instead of '
@@ -66,7 +66,7 @@ def load(name, path, device, reader):
 
 
 def main():
-    print('Performance test of torch.load() vs FastFileReader.load()')
+    print('Performance test of torch.load() vs FastTorchReader.load()')
     print(f'torch version = {torch.__version__}')
     args = parse_arguments()
     if args.model not in HF_MODELS_DICT:
@@ -95,11 +95,11 @@ def main():
         print(f'Model name = {model_name}; checkpoint {size_gib:.2f} GiB written in {write_sec:.1f} secs')
         torch.save({'w': torch.zeros(1 << 20, dtype=torch.uint8)}, warmup_path)
 
-        reader = FastFileReader(par=args.par,
-                                load_buffer_bytes=args.buffer_mb << 20,
-                                double_buffer=not args.single_buffer)
+        reader = FastTorchReader(par=args.par,
+                                 window_bytes=args.buffer_mb << 20,
+                                 double_buffer=not args.single_buffer)
         loaders = [] if args.skip_torch_load else ['torch.load']
-        loaders.append('FastFileReader.load')
+        loaders.append('FastTorchReader.load')
         for name in loaders:
             for device in ['cuda', 'cpu']:
                 load(name, warmup_path, device, reader)

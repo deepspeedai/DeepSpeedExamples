@@ -30,19 +30,19 @@ test_save --  7.12 GiB,  6.92 secs,  1.03 GiB/s
 test_ds_aio_fast_save --  7.12 GiB,  0.66 secs, 10.76 GiB/s
 ```
 
-## Loading Checkpoints with FastFileReader ##
-The read side is provided by `FastFileReader.load()`, which returns what `torch.load()` returns but reads the tensor bytes with DeepNVMe: O_DIRECT reads of a host tensor of at least 16 MiB go straight into the tensor's memory (`direct_min_bytes`, 0 turns it off), and all other tensors are read into a fixed pinned buffer and copied to host or GPU memory. The buffer (`load_buffer_bytes`, 512 MiB by default) is allocated on the first `load()`. With `double_buffer=True` (the default) it is split into two windows, so the next window is read while the previous one is copied; with `double_buffer=False`, reads and copies take turns. This is not GPUDirect Storage.
+## Loading Checkpoints with FastTorchReader ##
+The read side is provided by `FastTorchReader.load()`, which returns what `torch.load()` returns but reads the tensor bytes with DeepNVMe: O_DIRECT reads of a host tensor of at least 16 MiB go straight into the tensor's memory (`direct_min_bytes`, 0 turns it off), and all other tensors are read into a fixed pinned buffer and copied to host or GPU memory. The buffer (`window_bytes`, 512 MiB by default) is allocated on the first `load()`. With `double_buffer=True` (the default) it is split into two windows, so the next window is read while the previous one is copied; with `double_buffer=False`, reads and copies take turns. This is not GPUDirect Storage.
 ```python
-from deepspeed.io import FastFileReader
-reader = FastFileReader(par=4, load_buffer_bytes=512 << 20, double_buffer=True)
+from deepspeed.io import FastTorchReader
+reader = FastTorchReader(par=4, window_bytes=512 << 20, double_buffer=True)
 try:
     state_dict = reader.load('model.pt', map_location='cuda')
 finally:
     reader.close()
 ```
-It requires a DeepSpeed version that includes [`FastFileReader.load`](https://github.com/deepspeedai/DeepSpeed/pull/9313), torch 2.9 or later, Linux, and a file system that supports O_DIRECT. `weights_only` defaults as in `torch.load()`. `map_location` can be `None`, a device string or a `torch.device`. There is no fallback to `torch.load()`: `load()` raises before reading anything for other `map_location` values, legacy-format files, files with the other byte order (big-endian or little-endian) than the machine's, and file systems without O_DIRECT.
+It requires a DeepSpeed version that includes [`FastTorchReader.load`](https://github.com/deepspeedai/DeepSpeed/pull/9313), torch 2.9 or later, Linux, and a file system that supports O_DIRECT. `weights_only` defaults as in `torch.load()`. `map_location` can be `None`, a device string or a `torch.device`. There is no fallback to `torch.load()`: `load()` raises before reading anything for other `map_location` values, legacy-format files, files with the other byte order (big-endian or little-endian) than the machine's, and file systems without O_DIRECT.
 
-`torch_load_model.py` measures it: it writes a HF model's state_dict with `FastFileWriter.save()`, then loads it with `torch.load()` and with `FastFileReader.load()`, to GPU and to host memory. Before timing, each loader loads a small file once, so that the timed loads include neither CUDA initialization nor the allocation of the pinned buffers. Each timed load starts with the file's page cache dropped, the median of `--trials` loads (default 3) is reported, and the first load of each loader and device is checked to be identical to the source. It needs a GPU with memory for the whole checkpoint, and host memory for about twice the checkpoint (the source state dict and a loaded copy).
+`torch_load_model.py` measures it: it writes a HF model's state_dict with `FastFileWriter.save()`, then loads it with `torch.load()` and with `FastTorchReader.load()`, to GPU and to host memory. Before timing, each loader loads a small file once, so that the timed loads include neither CUDA initialization nor the allocation of the pinned buffers. Each timed load starts with the file's page cache dropped, the median of `--trials` loads (default 3) is reported, and the first load of each loader and device is checked to be identical to the source. It needs a GPU with memory for the whole checkpoint, and host memory for about twice the checkpoint (the source state dict and a loaded copy).
 ```
 python torch_load_model.py --model phi3 --folder /mnt/nvme0
 ```
@@ -63,7 +63,7 @@ These were measured on the same node as above (`python torch_save_model.py --mod
 ### Loading these checkpoints ###
 `python torch_load_model.py --model <name> --folder /mnt/nvme0` on the same node (default `--par 4 --buffer_mb 512 --trials 3`, double buffering). Throughputs are in GiB/s, medians of three loads.
 
-| `--model` | checkpoint | `torch.load` to GPU | `FastFileReader.load` to GPU | `torch.load` to host | `FastFileReader.load` to host |
+| `--model` | checkpoint | `torch.load` to GPU | `FastTorchReader.load` to GPU | `torch.load` to host | `FastTorchReader.load` to host |
 |---|---|---|---|---|---|
 | `phi3` | 7.1 GiB | 1.48 | 27.4 | 1.78 | 31.0 |
 | `gemma4-26B-A4B` | 48.1 GiB | 1.40 | 31.2 | 1.77 | 32.8 |
@@ -72,4 +72,4 @@ These were measured on the same node as above (`python torch_save_model.py --mod
 | `qwen3.6-35B-A3B` | 64.6 GiB | 1.41 | 32.5 | 1.84 | 32.3 |
 | `qwen4-35B-A3B` | 103.4 GiB | 1.47 | 32.3 | 1.87 | 33.8 |
 
-The loaded tensors were identical to the source state dict in every case. `FastFileReader.load()` is 18 to 23 times faster than `torch.load()` to the GPU and 17 to 19 times faster to host memory (`phi3` loads in 0.3 s, so its numbers vary more from run to run). The `FastFileReader.load()` columns were measured with the [direct host reads](https://github.com/deepspeedai/DeepSpeed/pull/9313); the `torch.load()` columns are from an earlier run on the same node. GPUDirect Storage was not measured.
+The loaded tensors were identical to the source state dict in every case. `FastTorchReader.load()` is 18 to 23 times faster than `torch.load()` to the GPU and 17 to 19 times faster to host memory (`phi3` loads in 0.3 s, so its numbers vary more from run to run). The `FastTorchReader.load()` columns were measured with the [direct host reads](https://github.com/deepspeedai/DeepSpeed/pull/9313); the `torch.load()` columns are from an earlier run on the same node. GPUDirect Storage was not measured.
