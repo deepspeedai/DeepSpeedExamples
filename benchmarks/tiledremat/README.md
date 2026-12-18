@@ -59,7 +59,10 @@ the previous worker's GPU and host memory to be released between runs.
   defaults to one OpenMP thread and no CPU binding. `common.sh` launches every run under
   `OMP_NUM_THREADS=<physical cores of the GPU's NUMA node> numactl --cpunodebind=<node> --preferred=<node>`, which takes
   the optimizer step from 10-138 s to 1-6 s on these models. Override with `OMP_THREADS` and `NUMA_NODE`, or set
-  `CPU_BIND=0` to launch unbound.
+  `CPU_BIND=0` to launch unbound. From Arctic Platform `a45157b6` on, the worker sets its own threads and NUMA binding
+  (job options `worker_cpus` and `cpu_binding`, harness flags `--worker-cpus` and `--cpu-binding`) and claims its CPUs
+  from Ray, so the prefix is no longer needed; it is harmless, because the worker keeps an `OMP_NUM_THREADS` it
+  inherits.
 - **Exact-size pinned host memory.** PyTorch's caching host allocator rounds each pinned buffer up to a power of two.
   With PyTorch 2.14 or later, `common.sh` sets `PYTORCH_ALLOC_CONF=pinned_max_round_threshold_mb:0`, which pins the
   requested size and still caches freed buffers. It lowered peak host memory at the walls by 14-40% with offload and up
