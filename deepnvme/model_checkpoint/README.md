@@ -31,7 +31,7 @@ test_ds_aio_fast_save --  7.12 GiB,  0.66 secs, 10.76 GiB/s
 ```
 
 ## Loading Checkpoints with FastFileReader ##
-The read side is provided by `FastFileReader.load()`, which returns what `torch.load()` returns but reads the tensor bytes with DeepNVMe: O_DIRECT reads into a fixed pinned buffer, then a copy to host or GPU memory. The buffer (`load_buffer_bytes`, 512 MiB by default) is allocated on the first `load()`. With `double_buffer=True` (the default) it is split into two windows, so the next window is read while the previous one is copied; with `double_buffer=False`, reads and copies take turns. This is not GPUDirect Storage.
+The read side is provided by `FastFileReader.load()`, which returns what `torch.load()` returns but reads the tensor bytes with DeepNVMe: O_DIRECT reads of a host tensor of at least 16 MiB go straight into the tensor's memory (`direct_min_bytes`, 0 turns it off), and all other tensors are read into a fixed pinned buffer and copied to host or GPU memory. The buffer (`load_buffer_bytes`, 512 MiB by default) is allocated on the first `load()`. With `double_buffer=True` (the default) it is split into two windows, so the next window is read while the previous one is copied; with `double_buffer=False`, reads and copies take turns. This is not GPUDirect Storage.
 ```python
 from deepspeed.io import FastFileReader
 reader = FastFileReader(par=4, load_buffer_bytes=512 << 20, double_buffer=True)
@@ -65,11 +65,11 @@ These were measured on the same node as above (`python torch_save_model.py --mod
 
 | `--model` | checkpoint | `torch.load` to GPU | `FastFileReader.load` to GPU | `torch.load` to host | `FastFileReader.load` to host |
 |---|---|---|---|---|---|
-| `phi3` | 7.1 GiB | 1.48 | 20.6 | 1.78 | 18.5 |
-| `gemma4-26B-A4B` | 48.1 GiB | 1.40 | 31.8 | 1.77 | 20.8 |
-| `qwen3.8-27B` | 50.1 GiB | 1.40 | 32.5 | 1.83 | 21.8 |
-| `gemma4-31B` | 58.3 GiB | 1.39 | 31.9 | 1.80 | 21.8 |
-| `qwen3.6-35B-A3B` | 64.6 GiB | 1.41 | 33.9 | 1.84 | 22.4 |
-| `qwen4-35B-A3B` | 103.4 GiB | 1.47 | 33.5 | 1.87 | 22.8 |
+| `phi3` | 7.1 GiB | 1.48 | 27.4 | 1.78 | 31.0 |
+| `gemma4-26B-A4B` | 48.1 GiB | 1.40 | 31.2 | 1.77 | 32.8 |
+| `qwen3.8-27B` | 50.1 GiB | 1.40 | 28.0 | 1.83 | 33.8 |
+| `gemma4-31B` | 58.3 GiB | 1.39 | 31.0 | 1.80 | 34.2 |
+| `qwen3.6-35B-A3B` | 64.6 GiB | 1.41 | 32.5 | 1.84 | 32.3 |
+| `qwen4-35B-A3B` | 103.4 GiB | 1.47 | 32.3 | 1.87 | 33.8 |
 
-The loaded tensors were identical to the source state dict in every case. `FastFileReader.load()` is 14 to 24 times faster than `torch.load()` to the GPU and 10 to 12 times faster to host memory (`phi3` loads in 0.3 s, so its numbers vary more from run to run). GPUDirect Storage was not measured.
+The loaded tensors were identical to the source state dict in every case. `FastFileReader.load()` is 18 to 23 times faster than `torch.load()` to the GPU and 17 to 19 times faster to host memory (`phi3` loads in 0.3 s, so its numbers vary more from run to run). The `FastFileReader.load()` columns were measured with the [direct host reads](https://github.com/deepspeedai/DeepSpeed/pull/9313); the `torch.load()` columns are from an earlier run on the same node. GPUDirect Storage was not measured.
