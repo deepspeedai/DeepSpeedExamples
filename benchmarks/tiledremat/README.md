@@ -50,6 +50,30 @@ the previous worker's GPU and host memory to be released between runs.
 | `tools/ap_tiling_profile.py` | torch.profiler breakdown of one forward + backward, with an unprofiled timed step and peak memory. The output JSON nests the timings under `unprofiled` (`fwd_bwd_s`, `step_s`, `peak_allocated_gib`) and `profiled` (`wall_s`, `gpu_busy_s`, kernel `categories`); the log's `PROFILE_RESULT` line has a flat summary |
 | `tools/ap_memsnap_pr484head.py` | CUDA memory snapshot of one training step at a fixed packed length |
 | `tools/profile_components.py` | attributes a snapshot's memory at the step peak to model components and training phases |
+| `tools/sft_client_example.py` | the same setup as an ordinary Arctic Platform SFT job (see below) |
+
+## Using the setup in your own training job
+
+The scripts above drive Arctic Platform's SFT eval harness. `tools/sft_client_example.py` runs the same configuration
+through Arctic Platform's public SFT client instead: `ArcticSFTClient` with its default on-prem backend (an in-process
+Ray server on the same machine) and one training GPU. Each arm is a set of `ds_worker_config` options, with ZeRO-2 and
+the optimizer offloaded to CPU in `ds_config`:
+
+| arm | `ds_worker_config` (in addition to `attn_implementation`, `use_liger`, `tiled_mlp_token_chunk_size: 4096`) |
+|---|---|
+| `ac` | `enable_gradient_checkpointing: true` |
+| `tiling` | ac plus `tiled_remat_token_budget: 8192`, `tiled_remat_tile_forward: true` |
+| `offload` | ac plus `ac_config: {offload_config: {enabled: true}}` |
+| `tiling_offload` | both |
+
+Run it with the environment `common.sh` sets up (fused norm, exact-size pinning, CPU-optimizer launch):
+
+```bash
+source common.sh
+"${LAUNCH[@]}" "$PY" tools/sft_client_example.py --model Qwen/Qwen3.5-4B --arm tiling_offload --length 229376
+```
+
+It packs UltraChat to exactly `--length` tokens and prints loss, grad norm and step time for each of `--steps` steps.
 
 ## Notes
 
