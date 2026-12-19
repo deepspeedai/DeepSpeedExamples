@@ -17,6 +17,9 @@ Model compression examples.
 ## 5. Benchmarks
 All benchmarks that use the DeepSpeed library are maintained in this folder.
 
+## Development plan
+See the [current goal](GOAL.md), [long-term plan](GOAL_PLAN.md), and [milestones](MILESTONES.md).
+
 # Build Pipeline Status
 | Description | Status |
 | ----------- | ------ |
