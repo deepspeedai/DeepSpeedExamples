@@ -6,6 +6,7 @@ This folder contains end-to-end applications that use DeepSpeed to train and use
 
 ## 2. Training
 There are several training and finetuning examples so please see the individual folders for specific instructions.
+- [RDSP](training/rdsp/README.md) introduces Ray-based pipeline training, installation, and a quickstart.
 
 ## 3. Inference
 - The DeepSpeed-MII inference [README](./inference/mii/README.md) explains how to get started with running model inference with [DeepSpeed-MII](https://github.com/deepspeedai/DeepSpeed-MII) and [DeepSpeed-FastGen](https://github.com/deepspeedai/DeepSpeed/tree/master/blogs/deepspeed-fastgen).
