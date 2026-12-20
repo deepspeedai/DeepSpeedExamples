@@ -1,19 +1,20 @@
 [FastPersist](https://arxiv.org/abs/2406.13768) is an optimization technique that leverages NVMe storage to accelerate model checkpointing. This folder contains micro-benchmarks and instructions for demonstrating FastPersist. 
 
 ## Enabling FastPersist Optimizations ##
-FastPersist is provided by DeepSpeed's `FastFileWriter`. Calling `writer.save(obj, use_zipfile=True)` writes the same bytes as `torch.save(obj, file)`: the tensor data goes through a pinned bounce buffer to NVMe with DeepNVMe, in parallel, and no change to your torch installation is needed. This requires a DeepSpeed version that includes [`FastFileWriter.save`](https://github.com/deepspeedai/DeepSpeed/pull/9246) and torch 2.6.0 or later (for `torch.serialization.skip_data`).
-
-`save()` falls back to `torch.save(obj, writer)`, with the writer as the file object, and is then not accelerated in parallel, when:
-- the legacy (non-zipfile) format is used, so pass `--zipfile` to the scripts below to measure FastPersist,
-- the I/O buffer is a GPU tensor (NVIDIA GDS), or
-- torch does not support `skip_data`.
+FastPersist is provided by DeepSpeed's `FastTorchWriter`. Calling `writer.save(obj, path)` writes the same bytes as `torch.save(obj, file)`: the tensor data goes through a pinned bounce buffer to NVMe with DeepNVMe, in parallel, and no change to your torch installation is needed. This requires a DeepSpeed version that includes `FastTorchWriter` (built on [`FastFileWriter.save`](https://github.com/deepspeedai/DeepSpeed/pull/9246)), torch 2.6.0 or later (for `torch.serialization.skip_data`), Linux, and a file system that supports O_DIRECT.
+```python
+from deepspeed.io import FastTorchWriter
+with FastTorchWriter(par=4, window_bytes=512 << 20) as writer:
+    writer.save(model.state_dict(), 'model.pt')
+```
+There is no fallback to `torch.save()`: `save()` writes the zipfile format only, and raises, before it opens the file, for a torch that does not support `skip_data`, an object whose zip layout cannot be planned, and a pinned buffer that is not in host memory. The scripts below therefore need `--zipfile`, and write through a CPU pinned buffer. The NVIDIA GDS buffer (`--gpu`) cannot be used with `FastTorchWriter`; `test_ds_gds_fast_save` writes it with `FastFileWriter`, whose `save()` takes the `torch.save(obj, writer)` path, with the writer as the file object, and is then not accelerated in parallel.
 
 Earlier versions of this example required replacing `torch/serialization.py` in your torch installation with a patched copy (validated for torch 2.6.0). That is no longer needed, and the patched files have been removed. To use them with an older DeepSpeed, check out the version of this folder from before this change.
 
 ## Available Micro-benchmarks ##
 This folder contains three different write micro-benchmarks (and a read one, described below) that are implemented by the following scripts:
-1. torch_save_tensor.py: Serialize a raw pytorch tensor to disk using `FastFileWriter.save()`.
-2. torch_save_model.py: Serialize a HF model to disk using `FastFileWriter.save()`. 
+1. torch_save_tensor.py: Serialize a raw pytorch tensor to disk using `FastTorchWriter.save()`.
+2. torch_save_model.py: Serialize a HF model to disk using `FastTorchWriter.save()`.
 3. deepspeed_save_model.py: Serialize a HF model to disk using DeepSpeed integration (`ds_engine.save_checkpoint()` with the `fast` checkpoint writer). 
 
 Each script provides a `--help` option to examine the available configurations. The scripts are written for single-process execution and so can be launched using `python`. 
@@ -42,7 +43,7 @@ finally:
 ```
 It requires a DeepSpeed version that includes [`FastTorchReader.load`](https://github.com/deepspeedai/DeepSpeed/pull/9313), torch 2.9 or later, Linux, and a file system that supports O_DIRECT. `weights_only` defaults as in `torch.load()`. `map_location` can be `None`, a device string or a `torch.device`. There is no fallback to `torch.load()`: `load()` raises before reading anything for other `map_location` values, legacy-format files, files with the other byte order (big-endian or little-endian) than the machine's, and file systems without O_DIRECT.
 
-`torch_load_model.py` measures it: it writes a HF model's state_dict with `FastFileWriter.save()`, then loads it with `torch.load()` and with `FastTorchReader.load()`, to GPU and to host memory. Before timing, each loader loads a small file once, so that the timed loads include neither CUDA initialization nor the allocation of the pinned buffers. Each timed load starts with the file's page cache dropped, the median of `--trials` loads (default 3) is reported, and the first load of each loader and device is checked to be identical to the source. It needs a GPU with memory for the whole checkpoint, and host memory for about twice the checkpoint (the source state dict and a loaded copy).
+`torch_load_model.py` measures it: it writes a HF model's state_dict with `FastTorchWriter.save()`, then loads it with `torch.load()` and with `FastTorchReader.load()`, to GPU and to host memory. Before timing, each loader loads a small file once, so that the timed loads include neither CUDA initialization nor the allocation of the pinned buffers. Each timed load starts with the file's page cache dropped, the median of `--trials` loads (default 3) is reported, and the first load of each loader and device is checked to be identical to the source. It needs a GPU with memory for the whole checkpoint, and host memory for about twice the checkpoint (the source state dict and a loaded copy).
 ```
 python torch_load_model.py --model phi3 --folder /mnt/nvme0
 ```

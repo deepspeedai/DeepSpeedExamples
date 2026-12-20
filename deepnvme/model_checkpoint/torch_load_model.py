@@ -1,7 +1,7 @@
 """Read counterpart of torch_save_model.py: load a HF model's state_dict with torch.load() and with
 FastTorchReader.load(), to GPU memory and to host memory, and compare the results.
 
-The checkpoint is first written once with FastFileWriter.save(). The file's page cache is dropped before every
+The checkpoint is first written once with FastTorchWriter.save(). The file's page cache is dropped before every
 timed load so that the reads come from the NVMe drives. Each loader runs once untimed on a small file first, so that
 the timed loads include neither CUDA initialization nor the allocation of FastTorchReader's pinned buffers.
 """
