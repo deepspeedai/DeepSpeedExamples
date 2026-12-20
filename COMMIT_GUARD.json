@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "rules": [
+    {
+      "id": "registered-entrypoints",
+      "kind": "required-paths",
+      "paths": [
+        "README.md",
+        "PURPOSE.md",
+        "REPO_ENVIRONMENT.json",
+        "docs/DOT.md",
+        "tools/commit_guard.py"
+      ],
+      "message": "Keep the registered-repository entrypoints and commit-guard runtime tracked."
+    },
+    {
+      "id": "canonical-goal-and-milestones",
+      "kind": "one-of-path-sets",
+      "sets": [
+        [
+          "GOAL.md",
+          "MILESTONES.md"
+        ],
+        [
+          "docs/GOAL.md",
+          "docs/MILESTONES.md"
+        ]
+      ],
+      "message": "Keep one complete canonical GOAL/MILESTONES pair tracked."
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "long_term": {
+    "summary": "Provide examples and applications that demonstrate use of DeepSpeed for training, inference, compression, and benchmarking.",
+    "source": "PURPOSE.md",
+    "source_hash": "git-blob:63289104568c6e26e75b85b22a5da3d09f545763",
+    "updated_at": "2026-12-20"
+  },
+  "short_term": {
+    "summary": "Waiting for an owner-approved next product outcome and verifiable acceptance condition.",
+    "source": "docs/GOAL.md#waiting-for-goal",
+    "source_hash": "git-blob:cc8aa463e20acd1bef0785de66b63c822b49cb0b",
+    "updated_at": "2026-12-20",
+    "status": "blocked"
+  },
+  "verified_at": "2026-12-20T07:37:31Z"
+}
