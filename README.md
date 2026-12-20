@@ -22,6 +22,10 @@ All benchmarks that use the DeepSpeed library are maintained in this folder.
 | ----------- | ------ |
 | Integrations | [![nv-ds-chat](https://github.com/deepspeedai/DeepSpeed/actions/workflows/nv-ds-chat.yml/badge.svg?branch=master)](https://github.com/deepspeedai/DeepSpeed/actions/workflows/nv-ds-chat.yml) |
 
+## Project plan
+
+See [ORDER.md](ORDER.md) for the current short-term plan and [docs/GOAL_LONG_TERM.md](docs/GOAL_LONG_TERM.md) for the long-term direction.
+
 # Contributing
 
 This project welcomes contributions and suggestions.  Most contributions require you to agree to a
