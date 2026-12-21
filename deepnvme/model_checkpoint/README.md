@@ -51,26 +51,26 @@ python torch_load_model.py --model phi3 --folder /mnt/nvme0
 ## Models of tens of billions of parameters ##
 `--model` also accepts dense and mixture-of-experts (MoE) models of tens of billions of parameters. Their bf16 checkpoints are 48 to 103 GiB, so they need a GPU with enough memory for the whole model (`--gpu`) and free space on the NVMe drive for the checkpoint files (`torch_save_model.py` leaves one file per mechanism it runs). Qwen4 needs a recent transformers release (5.27.1 was used) and has no usable tokenizer without `trust_remote_code`, so `torch_save_load_model.py` does not support it.
 
-| `--model` | type | checkpoint | `torch.save` | FastPersist (CPU bounce buffer) | speedup |
-|---|---|---|---|---|---|
-| `gemma4-26B-A4B` | MoE, 4B active | 48.1 GiB | 0.96 GiB/s | 18.49 GiB/s | 19.3x |
-| `qwen3.8-27B` | dense | 50.1 GiB | 0.96 GiB/s | 19.02 GiB/s | 19.8x |
-| `gemma4-31B` | dense | 58.3 GiB | 0.96 GiB/s | 18.91 GiB/s | 19.7x |
-| `qwen3.6-35B-A3B` | MoE, 3B active | 64.6 GiB | 0.93 GiB/s | 18.56 GiB/s | 20.0x |
-| `qwen4-35B-A3B` | MoE, 3B active | 103.4 GiB | 0.92 GiB/s | 18.90 GiB/s | 20.5x |
+| `--model`         | type           | checkpoint | `torch.save` | FastPersist (CPU bounce buffer) | speedup |
+| ----------------- | -------------- | ---------- | ------------ | ------------------------------- | ------- |
+| `gemma4-26B-A4B`  | MoE, 4B active | 48.1 GiB   | 0.96 GiB/s   | 18.49 GiB/s                     | 19.3x   |
+| `qwen3.8-27B`     | dense          | 50.1 GiB   | 0.96 GiB/s   | 19.02 GiB/s                     | 19.8x   |
+| `gemma4-31B`      | dense          | 58.3 GiB   | 0.96 GiB/s   | 18.91 GiB/s                     | 19.7x   |
+| `qwen3.6-35B-A3B` | MoE, 3B active | 64.6 GiB   | 0.93 GiB/s   | 18.56 GiB/s                     | 20.0x   |
+| `qwen4-35B-A3B`   | MoE, 3B active | 103.4 GiB  | 0.92 GiB/s   | 18.90 GiB/s                     | 20.5x   |
 
 These were measured on the same kind of node as above (`python torch_save_model.py --model <name> --folder /mnt/nvme0 --gpu --zipfile`, `torch.save` and the CPU bounce buffer only; `fio` wrote 30.8 GiB/s on the node at the time). FastPersist throughput stays between 18.5 and 19.0 GiB/s as the checkpoint grows from 48 to 103 GiB, below what the drives can write. The limit is the I/O settings of `torch_save_utils.py` (`AIO_INTRA_OP_PARALLEL = 1`, a 64 MiB buffer), not the CPU: on this node, saving 16 GiB of host tensors with `test_ds_aio_fast_save` gave 19.1 GiB/s with those settings, 25.0 with `AIO_INTRA_OP_PARALLEL = 4`, and 28.2 with 4 and `--io_buffer_mb 256` (medians of 6 runs in two jobs; `fio` wrote 19.6 to 29.8 GiB/s around those runs). The defaults are unchanged here. The `qwen4-35B-A3B` checkpoint is mostly one very large embedding table (20B n-gram embedding), so it is less typical of an MoE than the others. These runs used a local helper that runs only those two mechanisms; the output files were not compared with each other.
 
 ### Loading these checkpoints ###
 `python torch_load_model.py --model <name> --folder /mnt/nvme0` on a node of the same type, measured separately from the saves above (default `--par 4 --buffer_mb 512 --trials 3`, double buffering). Throughputs are in GiB/s, medians of three loads.
 
-| `--model` | checkpoint | `torch.load` to GPU | `FastTorchReader.load` to GPU | `torch.load` to host | `FastTorchReader.load` to host |
-|---|---|---|---|---|---|
-| `phi3` | 7.1 GiB | 1.48 | 27.4 | 1.78 | 31.0 |
-| `gemma4-26B-A4B` | 48.1 GiB | 1.40 | 31.2 | 1.77 | 32.8 |
-| `qwen3.8-27B` | 50.1 GiB | 1.40 | 28.0 | 1.83 | 33.8 |
-| `gemma4-31B` | 58.3 GiB | 1.39 | 31.0 | 1.80 | 34.2 |
-| `qwen3.6-35B-A3B` | 64.6 GiB | 1.41 | 32.5 | 1.84 | 32.3 |
-| `qwen4-35B-A3B` | 103.4 GiB | 1.47 | 32.3 | 1.87 | 33.8 |
+| `--model`         | checkpoint | `torch.load` to GPU | `FastTorchReader.load` to GPU | `torch.load` to host | `FastTorchReader.load` to host |
+| ----------------- | ---------- | ------------------- | ----------------------------- | -------------------- | ------------------------------ |
+| `phi3`            | 7.1 GiB    | 1.48                | 27.4                          | 1.78                 | 31.0                           |
+| `gemma4-26B-A4B`  | 48.1 GiB   | 1.40                | 31.2                          | 1.77                 | 32.8                           |
+| `qwen3.8-27B`     | 50.1 GiB   | 1.40                | 28.0                          | 1.83                 | 33.8                           |
+| `gemma4-31B`      | 58.3 GiB   | 1.39                | 31.0                          | 1.80                 | 34.2                           |
+| `qwen3.6-35B-A3B` | 64.6 GiB   | 1.41                | 32.5                          | 1.84                 | 32.3                           |
+| `qwen4-35B-A3B`   | 103.4 GiB  | 1.47                | 32.3                          | 1.87                 | 33.8                           |
 
 The loaded tensors were identical to the source state dict in every case. `FastTorchReader.load()` is 18 to 23 times faster than `torch.load()` to the GPU and 17 to 19 times faster to host memory (`phi3` loads in 0.3 s, so its numbers vary more from run to run). The `FastTorchReader.load()` columns were measured with the [direct host reads](https://github.com/deepspeedai/DeepSpeed/pull/9313); the `torch.load()` columns are from an earlier run on the same node. GPUDirect Storage was not measured.
