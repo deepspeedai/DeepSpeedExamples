@@ -6,6 +6,7 @@
 # OutOfMemoryError. A new worker can fail earlier, creating its CUDA context in set_device, with a CUDA AcceleratorError
 # ("CUDA error: out of memory"); that aborted the Qwen3.5-27B ac and offload searches. During a rebuild that error is
 # retried too. Probe failures keep the harness's own class-only rule.
+import os
 import sys
 
 budget = int(sys.argv.pop(1))
@@ -43,6 +44,21 @@ def restart_worker(holder, model_name, arm):
 
 
 harness._restart_worker = restart_worker
+
+# Tiled loss (EVAL_LOSS=tiled; common.sh sets it for Olmo Hybrid and Granite), for models liger cannot fuse the
+# cross-entropy for: Granite refuses it, Olmo Hybrid has no liger patcher and would build full-vocabulary logits. Sends
+# the batch through AP's sft_ce loss with logits_optimization=memory (hidden states tiled through the LM head, replayed
+# in backward); the model keeps whatever liger kernels apply to it. Needs AP branch tjruwase/sft-ce-last-hidden.
+if os.environ.get("EVAL_LOSS") == "tiled":
+    _pack = harness.pack_exact_length
+
+    def pack_tiled_loss(*args, **kwargs):
+        batch = _pack(*args, **kwargs)
+        batch["processing"] = {"loss_fn": "sft_ce", "config": {"logits_optimization": "memory"}}
+        return batch
+
+    harness.pack_exact_length = pack_tiled_loss
+    print("EVAL_LOSS=tiled: loss_fn=sft_ce, logits_optimization=memory (liger kernels unchanged)", flush=True)
 
 if __name__ == "__main__":
     harness.main()

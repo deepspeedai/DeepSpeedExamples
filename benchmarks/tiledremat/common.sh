@@ -6,7 +6,8 @@
 #
 # Required:
 #   DS_DIR   DeepSpeed checkout on branch sfc-gh-truwase/tiled-remat (deepspeedai/DeepSpeed)
-#   AP_DIR   Arctic Platform checkout on branch stas/tiled-act (Snowflake-AI-Research/Arctic-Platform)
+#   AP_DIR   Arctic Platform checkout on branch stas/tiled-act (Snowflake-AI-Research/Arctic-Platform); for Olmo Hybrid
+#            and Granite, branch tjruwase/sft-ce-last-hidden (stas/tiled-act plus a tiled-loss fix)
 # Optional:
 #   PYTHON   Python of an environment with Arctic Platform's dependencies (default: python)
 #   OUT_DIR  where results go (default: ./results)
@@ -71,15 +72,27 @@ fi
 echo "DS=$(git -C "$DS_DIR" rev-parse --short HEAD) AP=$(git -C "$AP_DIR" rev-parse --short HEAD) GPU=$CUDA_VISIBLE_DEVICES OUT=$OUT_DIR"
 echo "ALLOC_CONF=$ALLOC_CONF LAUNCH=${LAUNCH[*]}"
 
-# The six models, with the ac length used for the speed and component runs (the longest length ac reaches with a
-# peak at or under ~120 GiB on one H200) and the latest-stack walls (tokens) as search starts: model:tag:gc_len.
+# The eight models, with the ac length used for the speed and component runs (the longest length ac reaches with a
+# peak at or under ~120 GiB on one H200): model:tag:gc_len. Set MODELS_FILTER to a regex to run a subset.
 MODELS=(
-    "Qwen/Qwen3.5-4B:q35_4b:229376" "Qwen/Qwen3-4B:q3_4b:425984" "Qwen/Qwen3-8B:q3_8b:278528"
-    "Qwen/Qwen3.5-9B:q35_9b:147456" "Qwen/Qwen3.5-27B:q35_27b:40960" "Qwen/Qwen3-32B:q3_32b:73728"
+    "Qwen/Qwen3-4B:q3_4b:425984" "Qwen/Qwen3.5-4B:q35_4b:229376" "allenai/Olmo-Hybrid-7B:olmo_hybrid_7b:204800"
+    "ibm-granite/granite-4.2-8b:granite42_8b:253952" "Qwen/Qwen3-8B:q3_8b:278528" "Qwen/Qwen3.5-9B:q35_9b:147456"
+    "Qwen/Qwen3.5-27B:q35_27b:40960" "Qwen/Qwen3-32B:q3_32b:73728"
 )
+if [ -n "${MODELS_FILTER:-}" ]; then
+    mapfile -t MODELS < <(printf '%s\n' "${MODELS[@]}" | grep -E -- "$MODELS_FILTER")
+fi
 ARMS=(gc tiling offload tiling_offload)
 
 tile_flag() { case $1 in tiling|tiling_offload) echo "--tile-forward";; esac; }
+
+# Loss path per model. Liger fuses the LM head and cross-entropy for the Qwen models; it refuses Granite and has no
+# patcher for Olmo Hybrid, so those use Arctic Platform's tiled loss (tools/eval_budget_wrapper.py, EVAL_LOSS=tiled).
+# An explicit EVAL_LOSS in the environment wins.
+eval_loss() {
+    if [ -n "${EVAL_LOSS+x}" ]; then echo "$EVAL_LOSS"; return; fi
+    case $1 in allenai/Olmo-Hybrid*|ibm-granite/*) echo tiled;; esac
+}
 
 # Wait until the GPU has released the previous worker's memory and the host has drained its pinned buffers.
 wait_free() {
@@ -99,7 +112,7 @@ sft_eval() {
     local model=$1 arm=$2 start=$3 out=$4
     wait_free
     echo "######## ${arm} ${model} start=${start} $(date -u +%H:%M:%S) ########"
-    timeout "${PROBE_TIMEOUT_S:-28800}" "${LAUNCH[@]}" "$PY" "$TOOLS/eval_budget_wrapper.py" "${TOKEN_BUDGET:-8192}" --model "$model" \
+    EVAL_LOSS="$(eval_loss "$model")" timeout "${PROBE_TIMEOUT_S:-28800}" "${LAUNCH[@]}" "$PY" "$TOOLS/eval_budget_wrapper.py" "${TOKEN_BUDGET:-8192}" --model "$model" \
         --arm "$arm" $(tile_flag "$arm") --start-length "$start" --max-probes "${MAX_PROBES:-6}" --out "$out"
     echo "EXIT=$?"
 }

@@ -14,7 +14,7 @@ for cell in "${MODELS[@]}"; do
     for ARM in "${ARMS[@]}"; do
         wait_free
         echo "######## MEMSNAP ${ARM} ${TAG} len=${L} $(date -u +%H:%M:%S) ########"
-        timeout 5400 "${LAUNCH[@]}" "$PY" "$TOOLS/ap_memsnap_pr484head.py" --model "$M" --arm "$ARM" --length "$L" $(tile_flag "$ARM") \
+        EVAL_LOSS="$(eval_loss "$M")" timeout 5400 "${LAUNCH[@]}" "$PY" "$TOOLS/ap_memsnap_pr484head.py" --model "$M" --arm "$ARM" --length "$L" $(tile_flag "$ARM") \
             --out "$SNAP_DIR/${ARM}_${TAG}.pickle"
         [ -f "$SNAP_DIR/${ARM}_${TAG}.pickle" ] && "$PY" "$TOOLS/profile_components.py" "$SNAP_DIR/${ARM}_${TAG}.pickle" \
             > "$OUT_DIR/components/${ARM}_${TAG}.txt" 2>&1

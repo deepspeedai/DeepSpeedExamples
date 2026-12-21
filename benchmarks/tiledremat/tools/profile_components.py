@@ -29,7 +29,12 @@ def _class_ranges():
     import importlib
 
     ranges = {}
-    for modname in ("transformers.models.qwen3_5.modeling_qwen3_5", "transformers.models.qwen3.modeling_qwen3"):
+    for modname in (
+        "transformers.models.qwen3_5.modeling_qwen3_5",
+        "transformers.models.qwen3.modeling_qwen3",
+        "transformers.models.olmo_hybrid.modeling_olmo_hybrid",
+        "transformers.models.granite.modeling_granite",
+    ):
         try:
             mq = importlib.import_module(modname)
         except Exception:  # noqa: BLE001
@@ -60,11 +65,28 @@ CLASS_COMPONENT = {
     "Qwen3DecoderLayer": "decoder_layer",
     "Qwen3Model": "text_model",
     "Qwen3ForCausalLM": "lm_head_loss",
+    "OlmoHybridAttention": "full_attention",
+    "OlmoHybridGatedDeltaNet": "gdn",
+    "OlmoHybridRMSNormGated": "gdn",
+    "OlmoHybridMLP": "mlp",
+    "OlmoHybridRMSNorm": "norm",
+    "OlmoHybridAttentionDecoderLayer": "decoder_layer",
+    "OlmoHybridLinearAttentionDecoderLayer": "decoder_layer",
+    "OlmoHybridModel": "text_model",
+    "OlmoHybridForCausalLM": "lm_head_loss",
+    "GraniteAttention": "full_attention",
+    "GraniteMLP": "mlp",
+    "GraniteRMSNorm": "norm",
+    "GraniteDecoderLayer": "decoder_layer",
+    "GraniteModel": "text_model",
+    "GraniteForCausalLM": "lm_head_loss",
 }
 
 # (substring of "file:function", component), first match from the innermost Python frame outwards wins.
 FRAME_RULES = [
     ("qwen3_5.py:lce_forward", "lm_head_loss"),
+    ("tiled_logits.py", "lm_head_loss"),  # Arctic Platform's tiled loss (sft_ce, logits_optimization=memory)
+    ("processor.py:sft_ce_sum_from_hidden", "lm_head_loss"),
     ("fused_linear_cross_entropy", "lm_head_loss"),
     ("cross_entropy", "lm_head_loss"),
     ("causal_conv1d", "gdn"),

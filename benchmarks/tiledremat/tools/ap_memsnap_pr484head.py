@@ -52,6 +52,8 @@ def main():
         tok.pad_token = tok.eos_token
     texts = load_ultrachat_texts(seed=42, limit=4096)
     batch = pack_exact_length(tok, texts, args.length, pad_token_id=int(tok.pad_token_id))
+    if os.environ.get("EVAL_LOSS") == "tiled":  # liger cannot fuse the loss (Olmo Hybrid, Granite); see eval_budget_wrapper.py
+        batch["processing"] = {"loss_fn": "sft_ce", "config": {"logits_optimization": "memory"}}
     w = ev._build_worker(args.model, args.arm)
     losses = []
     for i in range(2):

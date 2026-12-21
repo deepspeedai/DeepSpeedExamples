@@ -11,16 +11,22 @@ SFT samples. Each run compares four activation-memory arms:
 | `offload` | `ac` with each layer's checkpoint boundary offloaded to pinned host memory |
 | `tiling_offload` | both |
 
-Tiled MLP (4K-token chunks) and fused linear cross-entropy are on in every arm, `ac` included. The arm is named `ac` in these docs to keep it apart from PyTorch garbage collection; the eval harness still takes `--arm gc`.
+Tiled MLP (4K-token chunks) and fused linear cross-entropy are on in every arm, `ac` included (Olmo Hybrid and
+Granite use Arctic Platform's tiled loss instead; see Setup). The arm is named `ac` in these docs to keep it apart from PyTorch garbage collection; the eval harness still takes `--arm gc`.
 
-Models: Qwen3-4B, Qwen3-8B, Qwen3-32B (dense) and Qwen3.5-4B, Qwen3.5-9B, Qwen3.5-27B (hybrid GatedDeltaNet with fp32
-parity norms).
+Models: Qwen3-4B, Qwen3-8B, Qwen3-32B, Granite-4.2-8B (dense) and Qwen3.5-4B, Qwen3.5-9B, Qwen3.5-27B, Olmo-Hybrid-7B
+(hybrid GatedDeltaNet; the Qwen3.5 models with fp32 parity norms). `MODELS_FILTER=<regex>` runs a subset, e.g.
+`MODELS_FILTER=Qwen`.
 
 ## Setup
 
 1. DeepSpeed: `deepspeedai/DeepSpeed`, branch `sfc-gh-truwase/tiled-remat` (tested at `aa7e9d1c5`).
-2. Arctic Platform: `Snowflake-AI-Research/Arctic-Platform`, branch `stas/tiled-act` (tested at `91cec5e9`). Install
-   its SFT dependencies in a Python environment (PyTorch 2.14 or later, transformers, FlashAttention 3, fla,
+2. Arctic Platform: `Snowflake-AI-Research/Arctic-Platform`, branch `stas/tiled-act` (tested at `91cec5e9`).
+   For Olmo-Hybrid-7B and Granite-4.2-8B use branch `tjruwase/sft-ce-last-hidden` instead (tested at `d05c3cb3`, one
+   commit on `stas/tiled-act`): liger cannot fuse their LM head and loss, so the scripts send them through AP's tiled
+   loss (`sft_ce`, `logits_optimization: memory`; `EVAL_LOSS=tiled`, set automatically), and that branch stops the
+   loss from keeping every layer's hidden states and lets liger's other kernels stay on for Granite.
+   Install its SFT dependencies in a Python environment (PyTorch 2.14 or later, transformers, FlashAttention 3, fla,
    causal-conv1d), and `numactl` on the host.
 3. Point the scripts at both checkouts:
 

@@ -167,6 +167,8 @@ def main():
     if tok.pad_token_id is None:
         tok.pad_token = tok.eos_token
     batch = pack_exact_length(tok, load_ultrachat_texts(seed=42), args.length, pad_token_id=int(tok.pad_token_id))
+    if os.environ.get("EVAL_LOSS") == "tiled":  # liger cannot fuse the loss (Olmo Hybrid, Granite); see eval_budget_wrapper.py
+        batch["processing"] = {"loss_fn": "sft_ce", "config": {"logits_optimization": "memory"}}
     w = ev._build_worker(args.model, args.arm)
     timings = []
     for i in range(2):  # warmup, then one unprofiled timed step (its fwd_bwd also gives the peak GPU memory)
