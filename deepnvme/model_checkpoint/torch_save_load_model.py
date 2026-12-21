@@ -21,6 +21,9 @@ def main():
     args = parse_arguments()
     if not validate_arguments(args):
         quit()
+    if not args.regular_torch_save and not args.safetensors and not args.zipfile:
+        print('FastTorchWriter writes the zipfile format only; pass --zipfile (or --regular_torch_save, --safetensors).')
+        quit()
     load_io_ops(args)
     model, tokenizer, model_name, ckpt_name = get_model(args.model)
     if tokenizer is None:
