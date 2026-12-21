@@ -24,11 +24,11 @@ As an example, the performance of checkpointing HF phi-3-mini model from GPU mem
 python torch_save_model.py --model phi3 --folder /mnt/nvme0 --gpu --zipfile
 ```
 
-The script executes and reports the performance of the checkpointing workload using different mechanisms including vanilla `torch.save()`, FastPersist with CPU bounce buffer, FastPersist with NVIDIA GDS, etc. You can find the respective performance by searching the generated log for lines similar to the following snippet. For this example, the results below were collected on a node with eight local NVMe drives in RAID-0 (data-striped) on XFS, an H200 GPU, torch 2.9.1 and the default 64 MiB I/O buffer. They show checkpointing throughputs of 1.03 GiB/s and 10.76 GiB/s for vanilla `torch.save()` (labelled test_save) and FastPersist with CPU bounce buffer (labelled test_ds_aio_fast_save) respectively. The checkpoint size depends on the model's data type and the transformers version.
+The script executes and reports the performance of the checkpointing workload using different mechanisms including vanilla `torch.save()`, FastPersist with CPU bounce buffer, FastPersist with NVIDIA GDS, etc. You can find the respective performance by searching the generated log for lines similar to the following snippet. For this example, the results below were collected on a node with eight local NVMe drives in RAID-0 (data-striped) on XFS, an H200 GPU, torch 2.9.1 and the default 64 MiB I/O buffer. They show checkpointing throughputs of 1.03 GiB/s and 17.86 GiB/s for vanilla `torch.save()` (labelled test_save) and FastPersist with CPU bounce buffer (labelled test_ds_aio_fast_save, which uses `FastTorchWriter`) respectively. The drives of this node write about 30 GiB/s (`fio`, 4 jobs, 1 MiB direct writes); the write speed of the same drives varies between nodes, so compare numbers only within one node. The checkpoint size depends on the model's data type and the transformers version.
 
 ```bash
-test_save --  7.12 GiB,  6.92 secs,  1.03 GiB/s
-test_ds_aio_fast_save --  7.12 GiB,  0.66 secs, 10.76 GiB/s
+test_save --  7.12 GiB,  6.93 secs,  1.03 GiB/s
+test_ds_aio_fast_save --  7.12 GiB,  0.40 secs, 17.86 GiB/s
 ```
 
 ## Loading Checkpoints with FastTorchReader ##
@@ -53,16 +53,16 @@ python torch_load_model.py --model phi3 --folder /mnt/nvme0
 
 | `--model` | type | checkpoint | `torch.save` | FastPersist (CPU bounce buffer) | speedup |
 |---|---|---|---|---|---|
-| `gemma4-26B-A4B` | MoE, 4B active | 48.1 GiB | 0.96 GiB/s | 10.68 GiB/s | 11.1x |
-| `qwen3.8-27B` | dense | 50.1 GiB | 0.95 GiB/s | 10.69 GiB/s | 11.3x |
-| `gemma4-31B` | dense | 58.3 GiB | 0.96 GiB/s | 11.26 GiB/s | 11.7x |
-| `qwen3.6-35B-A3B` | MoE, 3B active | 64.6 GiB | 0.93 GiB/s | 11.61 GiB/s | 12.5x |
-| `qwen4-35B-A3B` | MoE, 3B active | 103.4 GiB | 0.91 GiB/s | 11.05 GiB/s | 12.1x |
+| `gemma4-26B-A4B` | MoE, 4B active | 48.1 GiB | 0.96 GiB/s | 18.49 GiB/s | 19.3x |
+| `qwen3.8-27B` | dense | 50.1 GiB | 0.96 GiB/s | 19.02 GiB/s | 19.8x |
+| `gemma4-31B` | dense | 58.3 GiB | 0.96 GiB/s | 18.91 GiB/s | 19.7x |
+| `qwen3.6-35B-A3B` | MoE, 3B active | 64.6 GiB | 0.93 GiB/s | 18.56 GiB/s | 20.0x |
+| `qwen4-35B-A3B` | MoE, 3B active | 103.4 GiB | 0.92 GiB/s | 18.90 GiB/s | 20.5x |
 
-These were measured on the same node as above (`python torch_save_model.py --model <name> --folder /mnt/nvme0 --gpu --zipfile`, `torch.save` and the CPU bounce buffer only). FastPersist throughput stays between 10.7 and 11.6 GiB/s as the checkpoint grows from 48 to 103 GiB. The `qwen4-35B-A3B` checkpoint is mostly one very large embedding table (20B n-gram embedding), so it is less typical of an MoE than the others. These runs used a local helper that runs only those two mechanisms; the output files were not compared with each other.
+These were measured on the same kind of node as above (`python torch_save_model.py --model <name> --folder /mnt/nvme0 --gpu --zipfile`, `torch.save` and the CPU bounce buffer only; `fio` wrote 30.8 GiB/s on the node at the time). FastPersist throughput stays between 18.5 and 19.0 GiB/s as the checkpoint grows from 48 to 103 GiB, below what the drives can write. It is probably limited by the copy and CRC-32 of the zip records on the CPU (the default is 8 threads, about 2.7 GiB/s each, see deepspeedai/DeepSpeed#9340); this was not isolated in these runs. The `qwen4-35B-A3B` checkpoint is mostly one very large embedding table (20B n-gram embedding), so it is less typical of an MoE than the others. These runs used a local helper that runs only those two mechanisms; the output files were not compared with each other.
 
 ### Loading these checkpoints ###
-`python torch_load_model.py --model <name> --folder /mnt/nvme0` on the same node (default `--par 4 --buffer_mb 512 --trials 3`, double buffering). Throughputs are in GiB/s, medians of three loads.
+`python torch_load_model.py --model <name> --folder /mnt/nvme0` on a node of the same type, measured separately from the saves above (default `--par 4 --buffer_mb 512 --trials 3`, double buffering). Throughputs are in GiB/s, medians of three loads.
 
 | `--model` | checkpoint | `torch.load` to GPU | `FastTorchReader.load` to GPU | `torch.load` to host | `FastTorchReader.load` to host |
 |---|---|---|---|---|---|
