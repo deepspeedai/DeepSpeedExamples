@@ -1,9 +1,9 @@
 """safetensors counterpart of torch_save_model.py: save a HF model's state_dict with safetensors.torch.save_file() and
-with DeepNVMe (fast_save_file() of safetensors_utils.py), and check that the two files are the same.
+with DeepSpeed's FastSafeWriter.save(), and check that the two files are the same.
 
 The state_dict is prepared as safetensors.torch.save_model() prepares it: tensors that share memory (tied embeddings)
 are saved once, under one name, and the other names are listed in the metadata. Both timings include syncing the file
-to storage: FastFileWriter syncs the file when it closes it, and save_file() does not.
+to storage: FastSafeWriter.save() syncs the file before it returns, and save_file() does not.
 """
 import argparse
 import os
@@ -13,9 +13,10 @@ from types import SimpleNamespace
 import torch
 from safetensors.torch import save_file
 
+from deepspeed.io import FastSafeWriter
 from save_model_utils import get_model, HF_MODELS_DICT
-from torch_save_utils import load_io_ops, PINNED_BUFFER_MB
-from safetensors_utils import fast_save_file, fast_writer_config, same_safetensors_file, save_model_state_dict
+from torch_save_utils import load_io_ops, AIO_BLOCK_SIZE, AIO_INTRA_OP_PARALLEL, AIO_QUEUE_DEPTH, PINNED_BUFFER_MB
+from safetensors_utils import same_safetensors_file, save_model_state_dict
 
 
 def parse_arguments():
@@ -45,10 +46,19 @@ def test_save_file(file, state_dict, metadata, args):
 
 
 def test_ds_aio_save_file(file, state_dict, metadata, args):
-    config = fast_writer_config(args.io_buffer_mb, args.single_io_buffer)
-    st = time.time()
-    fast_save_file(state_dict, file, metadata, config=config)  # the file is written, synced and closed
-    return time.time() - st
+    # The DeepNVMe settings of torch_save_utils.py, as for the FastTorchWriter runs of torch_save_model.py.
+    with FastSafeWriter(par=AIO_INTRA_OP_PARALLEL,
+                        block_size=AIO_BLOCK_SIZE,
+                        queue_depth=AIO_QUEUE_DEPTH,
+                        window_bytes=args.io_buffer_mb * (1024**2),
+                        double_buffer=not args.single_io_buffer) as writer:
+        # The first save allocates the pinned buffer: an untimed save of no tensors keeps that out of the timing.
+        warmup = file + '.warmup'
+        writer.save({}, warmup)
+        os.remove(warmup)
+        st = time.time()
+        writer.save(state_dict, file, metadata)  # the file is written, synced and closed
+        return time.time() - st
 
 
 def run(state_dict, metadata, model_name, ckpt_name, args):

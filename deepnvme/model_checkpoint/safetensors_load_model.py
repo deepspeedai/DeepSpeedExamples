@@ -1,11 +1,11 @@
 """safetensors counterpart of torch_load_model.py: load a HF model's state_dict with safetensors.torch.load_file() and
-with DeepNVMe (fast_load_file() of safetensors_utils.py), to GPU memory and to host memory, and compare the results.
+with DeepSpeed's FastSafeReader.load(), to GPU memory and to host memory, and compare the results.
 
-The checkpoint is first written once with fast_save_file(). The file's page cache is dropped before every timed load so
-that the reads come from the NVMe drives. load_file() to host memory maps the file and reads nothing, so every timed
-load to host memory ends by reading one byte of each page of what it returned. Each loader runs once untimed on a small
-file first, so that the timed loads include neither CUDA initialization nor the allocation of the reader's buffers.
-Without a GPU, only the loads to host memory run.
+The checkpoint is first written once with FastSafeWriter.save(). The file's page cache is dropped before every timed
+load so that the reads come from the NVMe drives. load_file() to host memory maps the file and reads nothing, so every
+timed load to host memory ends by reading one byte of each page of what it returned. Each loader runs once untimed on a
+small file first, so that the timed loads include neither CUDA initialization nor the allocation of the reader's
+buffers. Without a GPU, only the loads to host memory run.
 """
 import argparse
 import gc
@@ -17,11 +17,11 @@ from types import SimpleNamespace
 import torch
 from safetensors.torch import load_file, save_file
 
+from deepspeed.io import FastSafeReader, FastSafeWriter
 from save_model_utils import get_model, HF_MODELS_DICT
 from torch_load_model import drop_page_cache, verify
-from torch_save_utils import load_io_ops
-from safetensors_utils import fast_load_file, fast_save_file, fast_writer_config, save_model_state_dict, touch_pages
-from deepspeed.io import FastFileReader
+from torch_save_utils import load_io_ops, AIO_BLOCK_SIZE, AIO_INTRA_OP_PARALLEL, AIO_QUEUE_DEPTH
+from safetensors_utils import save_model_state_dict, touch_pages
 
 
 def parse_arguments():
@@ -29,8 +29,8 @@ def parse_arguments():
     parser.add_argument('--folder', required=True, type=str, help='Folder for the checkpoint file (an NVMe drive).')
     parser.add_argument('--model', required=True, type=str, help=f'HF model name. Supported: {list(HF_MODELS_DICT)}')
     parser.add_argument('--half', action='store_true', help='Convert the model to fp16 before saving.')
-    parser.add_argument('--par', type=int, default=4, help='Number of parallel I/O threads of FastFileReader.')
-    parser.add_argument('--buffer_mb', type=int, default=512, help='MiB of pinned memory for FastFileReader.')
+    parser.add_argument('--par', type=int, default=4, help='Number of parallel I/O threads of FastSafeReader.')
+    parser.add_argument('--buffer_mb', type=int, default=512, help='MiB of pinned memory for FastSafeReader.')
     parser.add_argument('--single_buffer',
                         action='store_true',
                         help='Read into one window of the pinned memory, so reads and copies take turns, instead of '
@@ -53,7 +53,7 @@ def load(name, path, device, reader):
     if name == 'load_file':
         tensors = load_file(path, device=device)
     else:
-        tensors = fast_load_file(path, device, reader=reader)
+        tensors = reader.load(path, device=device)
     touch_pages(tensors)
     return tensors
 
@@ -64,7 +64,7 @@ def synchronize():
 
 
 def main():
-    print('Performance test of safetensors.torch.load_file() vs loading safetensors files with DeepNVMe')
+    print('Performance test of safetensors.torch.load_file() vs FastSafeReader.load()')
     print(f'torch version = {torch.__version__}')
     args = parse_arguments()
     if args.model not in HF_MODELS_DICT:
@@ -89,20 +89,23 @@ def main():
     state_dict, metadata = save_model_state_dict(model)
     reader = None
     try:
-        config = fast_writer_config(64)
         st = time.perf_counter()
-        fast_save_file(state_dict, path, metadata, config=config)
+        with FastSafeWriter(par=AIO_INTRA_OP_PARALLEL,
+                            block_size=AIO_BLOCK_SIZE,
+                            queue_depth=AIO_QUEUE_DEPTH,
+                            window_bytes=64 << 20) as writer:
+            writer.save(state_dict, path, metadata)
         write_sec = time.perf_counter() - st
         size_gib = os.path.getsize(path) / 1024**3
         print(f'Model name = {model_name}; checkpoint {size_gib:.2f} GiB written in {write_sec:.1f} secs')
         save_file({'w': torch.zeros(1 << 20, dtype=torch.uint8)}, warmup_path)
 
-        reader = FastFileReader(par=args.par,
+        reader = FastSafeReader(par=args.par,
                                 window_bytes=args.buffer_mb << 20,
                                 double_buffer=not args.single_buffer,
                                 direct_min_bytes=args.direct_min_mb << 20)
         loaders = [] if args.skip_load_file else ['load_file']
-        loaders.append('fast_load_file')
+        loaders.append('FastSafeReader.load')
         for name in loaders:
             for device in devices:
                 load(name, warmup_path, device, reader)
