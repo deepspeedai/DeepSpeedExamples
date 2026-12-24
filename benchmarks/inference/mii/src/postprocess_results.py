@@ -73,11 +73,10 @@ def read_json(file_path):
 
 
 def get_summary(args, response_details):
-    num_clients = args["num_clients"]
-
-    # Calculate latency and throughput using P95 latency
     latency = mean([r.end_time - r.start_time for r in response_details])
-    throughput = num_clients / latency
+    start_time = min(r.start_time for r in response_details)
+    end_time = max(r.end_time for r in response_details)
+    throughput = len(response_details) / (end_time - start_time)
 
     tokens_per_sec = mean(
         [
