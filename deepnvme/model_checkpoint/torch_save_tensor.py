@@ -25,6 +25,9 @@ def run(args):
     for tag, fn in fn_dict.items():
         if tag == 'test_ds_gds_fast_save' and not args.gpu:
             continue 
+        if tag == 'test_ds_aio_fast_save' and not args.zipfile:
+            print(f'{tag} skipped: FastTorchWriter writes the zipfile format only; pass --zipfile.')
+            continue
         file = os.path.join(args.folder, f'{tag}_{args.mb_size}MB.pt')
         print(f'checkpoint file = {file}')
         st = time.time()
@@ -32,7 +35,7 @@ def run(args):
         gb_per_sec = args.mb_size / (1024.0 * write_sec)
         gb_size = os.path.getsize(file) / (1024**3)
         print(
-            f'{tag} -- {gb_size:5.2f} GB, {write_sec:5.2f} secs, {gb_per_sec:5.2f} GB/s'
+            f'{tag} -- {gb_size:5.2f} GiB, {write_sec:5.2f} secs, {gb_per_sec:5.2f} GiB/s'
         )
         print(f'*********************************************')
 
