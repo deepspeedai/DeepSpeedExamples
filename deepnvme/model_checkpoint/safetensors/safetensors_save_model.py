@@ -14,8 +14,11 @@ import torch
 from safetensors.torch import save_file
 
 from deepspeed.io import FastSafeWriter
+import os as _os
+import sys as _sys
+_sys.path.append(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))  # save_model_utils.py, common_utils.py
 from save_model_utils import get_model, HF_MODELS_DICT
-from torch_save_utils import load_io_ops, AIO_BLOCK_SIZE, AIO_INTRA_OP_PARALLEL, AIO_QUEUE_DEPTH, PINNED_BUFFER_MB
+from common_utils import load_io_ops, AIO_BLOCK_SIZE, AIO_INTRA_OP_PARALLEL, AIO_QUEUE_DEPTH, PINNED_BUFFER_MB
 from safetensors_utils import same_safetensors_file, save_model_state_dict
 
 
@@ -46,7 +49,7 @@ def test_save_file(file, state_dict, metadata, args):
 
 
 def test_ds_aio_save_file(file, state_dict, metadata, args):
-    # The DeepNVMe settings of torch_save_utils.py, as for the FastTorchWriter runs of torch_save_model.py.
+    # The DeepNVMe settings of common_utils.py, as for the FastTorchWriter runs of torch_save_model.py.
     with FastSafeWriter(par=AIO_INTRA_OP_PARALLEL,
                         block_size=AIO_BLOCK_SIZE,
                         queue_depth=AIO_QUEUE_DEPTH,

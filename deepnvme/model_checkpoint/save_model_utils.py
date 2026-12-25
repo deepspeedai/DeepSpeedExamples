@@ -2,7 +2,7 @@ import argparse
 import os
 from transformers import AutoModelForCausalLM, AutoTokenizer
 from transformers import T5ForConditionalGeneration
-from torch_save_utils import PINNED_BUFFER_MB
+from common_utils import PINNED_BUFFER_MB
 
 
 GPT2L = 'gpt2-large'

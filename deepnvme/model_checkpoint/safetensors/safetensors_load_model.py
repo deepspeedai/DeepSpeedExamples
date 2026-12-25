@@ -18,9 +18,11 @@ import torch
 from safetensors.torch import load_file, save_file
 
 from deepspeed.io import FastSafeReader, FastSafeWriter
+import os as _os
+import sys as _sys
+_sys.path.append(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))  # save_model_utils.py, common_utils.py
 from save_model_utils import get_model, HF_MODELS_DICT
-from torch_load_model import drop_page_cache, verify
-from torch_save_utils import load_io_ops, AIO_BLOCK_SIZE, AIO_INTRA_OP_PARALLEL, AIO_QUEUE_DEPTH
+from common_utils import drop_page_cache, verify, load_io_ops, AIO_BLOCK_SIZE, AIO_INTRA_OP_PARALLEL, AIO_QUEUE_DEPTH
 from safetensors_utils import save_model_state_dict, touch_pages
 
 
