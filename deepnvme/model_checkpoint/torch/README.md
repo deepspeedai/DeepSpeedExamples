@@ -17,7 +17,7 @@ This folder contains three different write micro-benchmarks (and a read one) tha
 2. torch_save_model.py: Serialize a HF model to disk using `FastTorchWriter.save()`.
 3. deepspeed_save_model.py: Serialize a HF model to disk using DeepSpeed integration (`ds_engine.save_checkpoint()` with the `fast` checkpoint writer). 
 
-Each script provides a `--help` option to examine the available configurations. The scripts are written for single-process execution and so can be launched using `python`. 
+`torch_save_load_model.py` compares the torch and safetensors formats, and so needs the `safetensors` package (`pip install -r ../requirements.txt`). Each script provides a `--help` option to examine the available configurations. The scripts are written for single-process execution and so can be launched using `python`. 
 
 As an example, the performance of checkpointing HF phi-3-mini model from GPU memory can be measured as follows: 
 ```
