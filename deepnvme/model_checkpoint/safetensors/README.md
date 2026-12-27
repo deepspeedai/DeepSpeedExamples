@@ -24,12 +24,18 @@ python safetensors_save_model.py --model phi3 --folder /mnt/nvme0 --gpu
 python safetensors_load_model.py --model phi3 --folder /mnt/nvme0
 ```
 
-The results below are to be measured on a GPU node of the type used above.
+The results below were collected on a node with eight local NVMe drives in RAID-0 (data-striped) on XFS, an H200 GPU, torch 2.9.1 and the default DeepNVMe settings of `common_utils.py`; the drives of this node write about 30 GiB/s (`fio`, 4 jobs, 1 MiB direct writes), so compare numbers only within one node. The saves are from GPU memory (`--gpu`), the mean of two rounds; the loads are in GiB/s, the median of 3 loads of a file whose page cache was dropped, and the two files of every save were identical. The checkpoint sizes are bf16 (transformers 5.27.1).
 
-| `--model` | checkpoint | `save_file` | `FastSafeWriter.save` | speedup |
-| --------- | ---------- | ----------- | --------------------- | ------- |
-| `phi3`    | TBD        | TBD         | TBD                   | TBD     |
+| `--model`        | checkpoint | `save_file` | `FastSafeWriter.save` | speedup |
+| ---------------- | ---------- | ----------- | --------------------- | ------- |
+| `phi3`           | 7.1 GiB    | 1.15 GiB/s  | 20.10 GiB/s           | 17.5x   |
+| `gemma4-26B-A4B` | 48.1 GiB   | 1.18 GiB/s  | 19.80 GiB/s           | 16.8x   |
+| `qwen3.8-27B`    | 50.1 GiB   | 1.13 GiB/s  | 19.95 GiB/s           | 17.6x   |
+| `qwen4-35B-A3B`  | 103.4 GiB  | 1.12 GiB/s  | 19.77 GiB/s           | 17.7x   |
 
-| `--model` | checkpoint | `load_file` to GPU | `FastSafeReader.load` to GPU | `load_file` to host | `FastSafeReader.load` to host |
-| --------- | ---------- | ------------------ | ---------------------------- | ------------------- | ----------------------------- |
-| `phi3`    | TBD        | TBD                | TBD                          | TBD                 | TBD                           |
+| `--model`        | checkpoint | `load_file` to GPU | `FastSafeReader.load` to GPU | `load_file` to host | `FastSafeReader.load` to host |
+| ---------------- | ---------- | ------------------ | ---------------------------- | ------------------- | ----------------------------- |
+| `phi3`           | 7.1 GiB    | 5.9                | 35.0                         | 9.9                 | 32.8                          |
+| `gemma4-26B-A4B` | 48.1 GiB   | 5.9                | 34.7                         | 13.1                | 35.2                          |
+| `qwen3.8-27B`    | 50.1 GiB   | 5.4                | 37.7                         | 11.4                | 33.5                          |
+| `qwen4-35B-A3B`  | 103.4 GiB  | 6.6                | 33.4                         | 16.4                | 34.2                          |
