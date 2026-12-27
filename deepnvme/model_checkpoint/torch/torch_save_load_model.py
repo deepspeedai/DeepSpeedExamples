@@ -1,4 +1,7 @@
 # Credit https://github.com/sayakpaul
+import os as _os
+import sys as _sys
+_sys.path.append(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))  # save_model_utils.py, common_utils.py
 from save_model_utils import get_model, validate_arguments, parse_arguments
 from torch_save_utils import load_io_ops, _test_ds_fast_save, test_save
 import safetensors.torch

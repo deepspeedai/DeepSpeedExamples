@@ -9,13 +9,16 @@ import argparse
 import gc
 import os
 import statistics
+import sys
 import time
 from types import SimpleNamespace
 
 import torch
 
-from save_model_utils import get_model, HF_MODELS_DICT
-from torch_save_utils import load_io_ops, _test_ds_fast_save
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from common_utils import drop_page_cache, load_io_ops, verify  # noqa: E402
+from save_model_utils import get_model, HF_MODELS_DICT  # noqa: E402
+from torch_save_utils import _test_ds_fast_save  # noqa: E402
 from deepspeed.io import FastTorchReader
 
 
@@ -34,29 +37,6 @@ def parse_arguments():
     parser.add_argument('--skip_torch_load', action='store_true', help='Do not time vanilla torch.load().')
     parser.add_argument('--skip_verify', action='store_true', help='Do not compare the loaded tensors to the source.')
     return parser.parse_args()
-
-
-def drop_page_cache(path):
-    fd = os.open(path, os.O_RDONLY)
-    try:
-        os.fsync(fd)
-        os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
-    finally:
-        os.close(fd)
-
-
-def verify(loaded, source, device):
-    """Bit-exact comparison with the source state dict, 1 GiB at a time on the host."""
-    assert loaded.keys() == source.keys()
-    for name, src in source.items():
-        got = loaded[name]
-        assert got.dtype == src.dtype and got.shape == src.shape and got.stride() == src.stride(), name
-        assert got.device == torch.device(device), name
-        a, b = got.reshape(-1).view(torch.uint8), src.reshape(-1).view(torch.uint8)
-        step = 1 << 30
-        for i in range(0, a.numel(), step):
-            if not torch.equal(a[i:i + step].cpu(), b[i:i + step]):
-                raise AssertionError(f'{name} differs near byte {i}')
 
 
 def load(name, path, device, reader):

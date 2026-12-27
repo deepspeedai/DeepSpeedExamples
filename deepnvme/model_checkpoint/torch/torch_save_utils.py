@@ -1,3 +1,4 @@
+import sys
 import time
 import torch
 import os
@@ -6,18 +7,9 @@ from deepspeed.ops.op_builder import AsyncIOBuilder, GDSBuilder
 from deepspeed.io import MockFileWriter, PyFileWriter, FastFileWriter, FastFileWriterConfig, FastTorchWriter
 from deepspeed.accelerator import get_accelerator
 
-AIO_QUEUE_DEPTH = 8
-AIO_BLOCK_SIZE = 8 * (1024**2)
-AIO_INTRA_OP_PARALLEL = 1
-AIO_SINGLE_SUBMIT = False
-AIO_OVERLAP_EVENTS = False
-PINNED_BUFFER_MB = 64
-
-def load_io_ops(args):
-    if AsyncIOBuilder().is_compatible(): 
-        AsyncIOBuilder().load(verbose=False)
-    if args.gpu and GDSBuilder().is_compatible():
-        GDSBuilder().load(verbose=False)
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from common_utils import (AIO_QUEUE_DEPTH, AIO_BLOCK_SIZE, AIO_INTRA_OP_PARALLEL, AIO_SINGLE_SUBMIT, AIO_OVERLAP_EVENTS,  # noqa: E402
+                          PINNED_BUFFER_MB, load_io_ops)
 
 
 def _get_aio_handle():

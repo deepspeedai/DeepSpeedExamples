@@ -2,6 +2,9 @@ import time
 import argparse
 import torch
 import os
+import os as _os
+import sys as _sys
+_sys.path.append(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))  # save_model_utils.py, common_utils.py
 from torch_save_utils import PINNED_BUFFER_MB, load_io_ops
 from torch_save_utils import test_save, test_ds_mock_save, test_ds_py_save, test_ds_aio_fast_save, test_ds_gds_fast_save
 import deepspeed 
