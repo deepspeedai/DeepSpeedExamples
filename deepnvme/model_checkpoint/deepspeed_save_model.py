@@ -79,11 +79,9 @@ def test_save(tag, folder, model, args, writer_type):
     if args.zero_stage == 0:
         _do_optimizer_step(ds_engine)
 
-    import pdb; pdb.set_trace()
     st = time.time()
     ds_engine.save_checkpoint(save_dir=folder, tag=tag)
     write_sec = time.time() - st
-    import pdb; pdb.set_trace()
     _free_ds_memory(ds_engine)
     return write_sec
 
@@ -113,7 +111,7 @@ def run(model, model_name, ckpt_name, args):
         gb_size = ckpt_size / (1024**3)
         gb_per_sec = gb_size / write_sec
         print(
-            f'{tag} -- {gb_size:5.2f} GB, {write_sec:5.2f} secs, {gb_per_sec:5.2f} GB/s'
+            f'{tag} -- {gb_size:5.2f} GiB, {write_sec:5.2f} secs, {gb_per_sec:5.2f} GiB/s'
         )
         print(f'*********************************************')
 
@@ -143,7 +141,7 @@ def main():
     if not validate_arguments(args):
         quit()
     load_io_ops(args)
-    model, model_name, ckpt_name = get_model(args.model)
+    model, _, model_name, ckpt_name = get_model(args.model)
     run(model, model_name, ckpt_name, args)
 
 

@@ -21,8 +21,14 @@ def main():
     args = parse_arguments()
     if not validate_arguments(args):
         quit()
+    if not args.regular_torch_save and not args.safetensors and not args.zipfile:
+        print('FastTorchWriter writes the zipfile format only; pass --zipfile (or --regular_torch_save, --safetensors).')
+        quit()
     load_io_ops(args)
     model, tokenizer, model_name, ckpt_name = get_model(args.model)
+    if tokenizer is None:
+        print(f'{args.model} has no usable tokenizer; this script needs one to check the loaded weights.')
+        quit()
 
     inputs = tokenizer("I am good", return_tensors="pt").to("cuda")
 
@@ -51,7 +57,7 @@ def main():
     gb_size = ckpt_size / (1024**3)
     gb_per_sec = gb_size / write_sec
     print(
-        f'{gb_size:5.2f} GB, {write_sec:5.2f} secs, {gb_per_sec:5.2f} GB/s'
+        f'{gb_size:5.2f} GiB, {write_sec:5.2f} secs, {gb_per_sec:5.2f} GiB/s'
     )
     st = time.time()
     if args.safetensors:

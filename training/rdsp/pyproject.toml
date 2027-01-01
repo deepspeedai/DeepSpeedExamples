@@ -25,6 +25,7 @@ train = [
     "accelerate",
     "datasets",
     "pillow",
+    "torchvision",
     "liger-kernel>=0.8.4; sys_platform == 'linux'",
     "flash-linear-attention>=0.5.2; sys_platform == 'linux'",
 ]
