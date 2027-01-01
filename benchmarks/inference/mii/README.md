@@ -1,5 +1,7 @@
 # Inference Benchmarking Scripts for vLLM, DeepSpeed-FastGen, and Azure ML endpoints
 
+> **Maintenance notice:** The DeepSpeed-MII and DeepSpeed-FastGen integrations in these benchmarks are no longer maintained. They are retained for reference, and related issues will be closed as not planned.
+
 ## Run the Benchmark
 
 The benchmarking scripts use DeepSpeed-FastGen in the persistent mode. You can

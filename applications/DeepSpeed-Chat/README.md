@@ -1,3 +1,5 @@
+> **Maintenance notice:** DeepSpeed-Chat is no longer maintained. This example is retained for reference, and related issues will be closed as not planned.
+
 <p align="center">
 
 <img src="assets/image/ds-shiba.png" alt="DeepSpeed Shiba Inu!"/>
