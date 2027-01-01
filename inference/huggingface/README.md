@@ -16,7 +16,7 @@ Python dependencies can be installed using:
 pip install -r requirements.txt
 </pre>
 
-For the [`./automatic-speech-recognition/test-wav2vec.py`](./automatic-speech-recognition/test-wav2vec.py) speech model example, you may also need to install the `libsndfile1-dev` generic library:
+For the [`./automatic-speech-recognition/test-wav2vec2.py`](./automatic-speech-recognition/test-wav2vec2.py) speech model example, you may also need to install the `libsndfile1-dev` generic library:
 <pre>
 sudo apt-get install libsndfile1-dev
 </pre>
